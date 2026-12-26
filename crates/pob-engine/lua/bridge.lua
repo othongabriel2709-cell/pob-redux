@@ -4259,6 +4259,7 @@ M.path_plan = function(p)
 	ensureBuild()
 	local node = requireNode(p)
 	local spec = build.spec
+	local mode = checkedWeaponSetParam(p)
 	local objective = p.objective and tostring(p.objective) or "short"
 	local maxExtra = math.max(0, math.min(tonumber(p.max_extra) or 0, 12))
 
@@ -4266,6 +4267,9 @@ M.path_plan = function(p)
 		return { id = node.id, name = opt(node.dn or node.name), already_allocated = true,
 			path = array({}), points = 0, shortest = 0, extra = 0, score = 0, attribute_nodes = 0 }
 	end
+
+	local blocked = mode > 0 and weaponSetBlock(node, mode) or nil
+	if blocked then error(blocked, 0) end
 
 	-- Anointing an amulet grants a notable outright ("Allocates <notable>"),
 	-- which reaches the build as a GrantedPassive mod rather than a tree
@@ -4281,19 +4285,31 @@ M.path_plan = function(p)
 	if not node.path then error("node " .. node.id .. " cannot be reached from the current tree", 0) end
 
 	local shortest = #node.path
+	if mode > 0 then
+		local ok, eff = pcall(withAllocMode, mode, spec.GetEffectiveAllocationPath, spec, node)
+		if ok and not eff then
+			error(string.format("No path reaches node %d in weapon set %d", node.id, mode), 0)
+		end
+		shortest = #((ok and eff) or node.path)
+	end
 	local budget = shortest + maxExtra
 
 	-- best[len] maps node id -> { score, prev }. Length 0 is the allocated tree.
 	local best = { [0] = {} }
-	for id in pairs(spec.allocNodes) do best[0][id] = { score = 0, prev = nil } end
+	for id, n in pairs(spec.allocNodes) do
+		if mode == 0 or (n.allocMode or 0) == 0 or n.allocMode == mode then
+			best[0][id] = { score = 0, prev = nil }
+		end
+	end
 
 	for len = 1, budget do
 		best[len] = {}
 		for id, entry in pairs(best[len - 1]) do
 			local cur = spec.nodes[id]
 			for _, other in ipairs(cur and cur.linked or {}) do
-				-- Ascendancy and class-start nodes are not walkable filler.
-				if not other.alloc and other.id and not other.isAscendancyStart and other.type ~= "ClassStart" then
+				-- Ascendancy, class-start, and (for weapon sets) unallocated keystones/sockets are not walkable filler.
+				local blockedStep = mode > 0 and (other.type == "Keystone" or other.type == "Socket" or other.containJewelSocket)
+				if not other.alloc and other.id and not other.isAscendancyStart and other.type ~= "ClassStart" and not blockedStep then
 					local score = entry.score + nodeValue(other, objective)
 					local prevBest = best[len][other.id]
 					if not prevBest or score > prevBest.score then
@@ -4331,7 +4347,7 @@ M.path_plan = function(p)
 		if n.isAttribute then attrCount = attrCount + 1 end
 	end
 
-	return {
+	local out = {
 		id = node.id,
 		name = opt(node.dn or node.name),
 		objective = objective,
@@ -4343,6 +4359,8 @@ M.path_plan = function(p)
 		attribute_nodes = attrCount,
 		attribute_index = spec.attributeIndex,
 	}
+	if mode > 0 then out.weaponSet = mode end
+	return out
 end
 
 --- What the tree's switchable attribute nodes grant: 1 Str, 2 Dex, 3 Int.

@@ -641,6 +641,7 @@ to alloc_path. Set the attribute choice first if the route crosses attribute nod
             obj(
                 json!({
                     "node_id": node_id(),
+                    "weapon_set": prop("integer", "0 = main tree (default), 1/2/3 = weapon set"),
                     "objective": { "type": "string", "description": "short | defence | damage | speed | attributes, or a stat substring" },
                     "max_extra": prop("integer", "Points allowed beyond the shortest route (0-12, default 0)")
                 }),
@@ -1295,7 +1296,7 @@ fn adapt_for_poe1(defs: &mut Vec<ToolDef>) {
                     p.remove("option");
                 }
             }
-            "alloc_path" | "node_path_cost" => {
+            "alloc_path" | "node_path_cost" | "path_plan" => {
                 if let Some(p) = props.as_object_mut() {
                     p.remove("weapon_set");
                 }
@@ -2268,14 +2269,17 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             }
             read(ctx.call("node_path", params)?)
         }
-        "path_plan" => read(ctx.call(
-            "path_plan",
-            json!({
+        "path_plan" => {
+            let mut params = json!({
                 "id": req_i64(args, "node_id")?,
                 "objective": arg_str(args, "objective"),
                 "max_extra": arg_i64(args, "max_extra")?,
-            }),
-        )?),
+            });
+            if let Some(ws) = weapon_set_arg(args)? {
+                params["weaponSet"] = json!(ws);
+            }
+            read(ctx.call("path_plan", params)?)
+        }
         "alloc_path" => {
             let ids = arg_list(args, "node_ids");
             if ids.is_empty() {
@@ -2861,7 +2865,7 @@ mod tests {
 
     #[test]
     fn weapon_set_schema_and_validation_match_game() {
-        for name in ["alloc_node", "alloc_path", "node_path_cost"] {
+        for name in ["alloc_node", "alloc_path", "node_path_cost", "path_plan"] {
             let poe2 = defs(Game::Poe2).into_iter().find(|t| t.name == name).unwrap();
             assert!(poe2.schema["properties"]["weapon_set"].is_object(), "PoE2 {name} missing weapon_set");
             let poe1 = defs(Game::Poe1).into_iter().find(|t| t.name == name).unwrap();
