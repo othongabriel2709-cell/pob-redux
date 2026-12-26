@@ -2197,9 +2197,34 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                 return Err(ToolError::Invalid(format!("{stat} is not a stat the scan can score. Use one of: {}", known.join(", "))));
             }
             // allocated nodes are at distance 0, so a depth limit keeps every one of them
-            let scored = pob_engine::pool::power_scan_with_fallback(
+            let prev_ws = if ws > 0 {
+                Some(ctx.call("set_weapon_set_quiet", json!({ "set": ws }))?)
+            } else {
+                None
+            };
+            let scored_res = pob_engine::pool::power_scan_with_fallback(
                 &ctx.engine(), &ctx.pool(), Some(&stat), Some(max_points), &|_, _| {}, &|_| {},
-            ).map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
+            );
+            let scored_main = prev_ws.as_ref().and_then(|s| s.get("activeMainSocketGroup")).cloned();
+            if let Some(prev) = prev_ws {
+                if prev["changed"] == Value::Bool(true) {
+                    if let Err(err) = ctx.call(
+                        "set_weapon_set_quiet",
+                        json!({
+                            "set": prev["set"],
+                            "mainSocketGroup": prev["mainSocketGroup"],
+                            "skillNumber": prev["skillNumber"],
+                            "modFlag": prev["modFlag"],
+                        }),
+                    ) {
+                        let msg = match err {
+                            ToolError::Invalid(s) | ToolError::Failed(s) => s,
+                        };
+                        log::warn!("tree_suggest: failed to restore weapon set {}: {msg}", prev["set"]);
+                    }
+                }
+            }
+            let scored = scored_res.map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
             let report = scored.get("report").and_then(Value::as_array).cloned().unwrap_or_default();
             let f = |r: &Value, k: &str| r.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             let keep_type = |r: &Value| node_type.as_deref().is_none_or(|t| r.get("type").and_then(Value::as_str) == Some(t));
@@ -2245,6 +2270,10 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                     let cost = path["cost"].as_i64().unwrap_or(0);
                     if cost <= 0 || cost as f64 > max_points {
                         continue;
+                    }
+                    let scored_dist = r.get("pathDist").and_then(Value::as_f64).map(|d| d.round() as i64);
+                    if scored_dist.is_some_and(|d| d != cost) {
+                        v["weaponSetPathDetour"] = json!(true);
                     }
                     v["pointsToReach"] = json!(cost);
                     v["weaponSet"] = json!(ws);
@@ -2298,6 +2327,10 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             });
             if ws > 0 {
                 out["weaponSet"] = json!(ws);
+                out["scoredInWeaponSet"] = json!(ws);
+                if let Some(m) = scored_main.filter(|v| !v.is_null()) {
+                    out["scoredMainSocketGroup"] = m;
+                }
             }
             read(out)
         }

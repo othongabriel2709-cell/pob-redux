@@ -13704,6 +13704,57 @@ M.set_weapon_set = function(p)
 	return M.list_slots()
 end
 
+-- Switch weapon set and its remembered main skill without touching undo history or unsaved state.
+M.set_weapon_set_quiet = function(p)
+	ensureBuild()
+	if not IS_POE2 then error("weapon set passives are only supported in Path of Exile 2", 0) end
+	local itemsTab = build.itemsTab
+	local to = tonumber(p and p.set)
+	local count = itemUtil.weaponSetCount()
+	if to ~= 1 and to ~= 2 and not (to == 3 and count == 3) then
+		error(string.format("weapon set %s is not available (this build has %d weapon sets)", tostring(p and p.set), count), 0)
+	end
+	local hasMain = p ~= nil and p.mainSocketGroup ~= nil and p.mainSocketGroup ~= null
+	local hasSkillNum = p ~= nil and p.skillNumber ~= nil and p.skillNumber ~= null
+	local hasModFlag = p ~= nil and p.modFlag ~= nil and p.modFlag ~= null
+	local wantedMain = hasMain and tonumber(p.mainSocketGroup) or nil
+	local wantedSkillNum = hasSkillNum and tonumber(p.skillNumber) or nil
+	local from = itemUtil.weaponSet(itemsTab.activeItemSet)
+	local prevMain = build.mainSocketGroup
+	local prevSkillNum = build.calcsTab and build.calcsTab.input and build.calcsTab.input.skill_number
+	local prevModFlag = build.modFlag == true
+	local changed = false
+	if from ~= to or (wantedMain ~= nil and wantedMain ~= prevMain) or (wantedSkillNum ~= nil and wantedSkillNum ~= prevSkillNum) then
+		changed = true
+		itemUtil.setWeaponSet(itemsTab.activeItemSet, to)
+		local targetMain = wantedMain or calcsSelection.mainFor(to)
+		if targetMain then
+			build.mainSocketGroup = targetMain
+		end
+		if build.calcsTab and build.calcsTab.input then
+			if wantedSkillNum ~= nil then
+				build.calcsTab.input.skill_number = wantedSkillNum
+			elseif targetMain then
+				build.calcsTab.input.skill_number = targetMain
+			end
+		end
+		refresh()
+		if hasModFlag then
+			build.modFlag = p.modFlag == true
+		else
+			build.modFlag = prevModFlag
+		end
+	end
+	return {
+		set = from,
+		mainSocketGroup = opt(prevMain),
+		skillNumber = opt(prevSkillNum),
+		modFlag = prevModFlag,
+		changed = changed,
+		activeMainSocketGroup = opt(build.mainSocketGroup),
+	}
+end
+
 -- ---------------------------------------------------------------------------
 -- Configuration
 -- ---------------------------------------------------------------------------
