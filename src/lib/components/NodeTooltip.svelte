@@ -63,8 +63,15 @@
   const locKeywords = $derived(gameLocale.keywords(keywords));
   let idCopied = $state(false);
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-  function copyNodeId() {
-    void writeText(String(node.id)).catch(() => {});
+  $effect(() => () => {
+    if (copiedTimer) clearTimeout(copiedTimer);
+  });
+  async function copyNodeId() {
+    try {
+      await writeText(String(node.id));
+    } catch {
+      return;
+    }
     idCopied = true;
     if (copiedTimer) clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => (idCopied = false), 1200);
