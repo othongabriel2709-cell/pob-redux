@@ -19875,6 +19875,84 @@ M.suggest_unique_jewels = function(p)
 	return M.jewel_finish({ results = results })
 end
 
+-- Rank unallocated anointable notables by PoB's own calculation using addNodes
+-- (matches an amulet "Allocates <notable>" enchant without mutating gear).
+M.suggest_anoint = function(p)
+	ensureBuild()
+	p = p or {}
+	local t0 = GetTime()
+	local spec = build.spec
+	local preset = type(p.preset) == "string" and p.preset or "balanced"
+	local w = gearUtil.OPT_PRESETS[preset] or gearUtil.OPT_PRESETS.balanced
+	local stat = type(p.stat) == "string" and p.stat ~= "" and p.stat or nil
+	local limit = math.max(1, math.min(tonumber(p.limit) or 15, 50))
+	local optKeys = keystone.profile()
+	local cfg = {
+		dpsStat = stat or "CombinedDPS",
+		resist = 75,
+		chaos = 0,
+		moveSpeed = 0,
+		maxEhpDrop = 100,
+		keepAttributes = true,
+		keepSpirit = IS_POE2,
+		keys = optKeys,
+		identity = identityUtil.read(optKeys),
+	}
+	local granted = build.calcsTab.mainEnv and build.calcsTab.mainEnv.grantedPassives or {}
+	local amuletSlot = build.itemsTab.slots["Amulet"]
+	local amulet = amuletSlot and amuletSlot.selItemId and amuletSlot.selItemId ~= 0 and build.itemsTab.items[amuletSlot.selItemId] or nil
+	local currentAnoint = amulet and build.itemsTab.getAnoint and strArray(build.itemsTab:getAnoint(amulet) or {}) or array({})
+	local useFullDPS = stat == "FullDPS"
+	local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+	local baseOut = calcBase or build.calcsTab.mainOutput or {}
+	local before = gearUtil.optHeadline(baseOut)
+	local baseScore = stat and 0 or gearUtil.optScore(before, before, w, cfg)
+	local baseStatVal = stat and (tonumber(baseOut[stat]) or 0) or nil
+	local rows, scanned = {}, 0
+	for id, node in pairs(spec.tree.nodes) do
+		local specNode = spec.nodes[id]
+		if specNode and node.recipe and #node.recipe >= 1 and specNode.modKey and specNode.modKey ~= ""
+			and not spec.allocNodes[id] and not granted[id] and not nodeUtil.variantHidden(spec, specNode)
+		then
+			local ok, out = pcall(function()
+				if useFullDPS then return calcFunc({ addNodes = { [specNode] = true } }, true) end
+				return withoutFullDPS(calcFunc, { addNodes = { [specNode] = true } }, false)
+			end)
+			if ok and out then
+				scanned = scanned + 1
+				local after = gearUtil.optHeadline(out)
+				local score = stat and ((tonumber(out[stat]) or 0) - baseStatVal) or (gearUtil.optScore(after, before, w, cfg) - baseScore)
+				if score > 1e-6 then
+					local row = {
+						id = id,
+						name = node.dn or node.name or tostring(id),
+						stats = strArray(node.sd or {}),
+						recipe = strArray(node.recipe),
+						score = math.floor(score * 10000 + 0.5) / 10000,
+						delta = gearUtil.optDelta(before, after),
+					}
+					if stat then row.gain = math.floor(score * 100 + 0.5) / 100 end
+					rows[#rows + 1] = row
+				end
+			end
+		end
+	end
+	table.sort(rows, function(a, b)
+		if a.score ~= b.score then return a.score > b.score end
+		return a.name < b.name
+	end)
+	local out = array({})
+	for i = 1, math.min(limit, #rows) do out[i] = rows[i] end
+	return {
+		aim = stat and null or preset,
+		stat = opt(stat),
+		currentAnoint = currentAnoint,
+		scanned = scanned,
+		ms = GetTime() - t0,
+		suggestions = out,
+	}
+end
+
 M._cluster = {
 	-- The fewest passives each size takes, so every notable is as cheap as it gets.
 	sizes = {
