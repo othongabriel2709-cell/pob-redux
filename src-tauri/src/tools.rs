@@ -1723,6 +1723,24 @@ fn weapon_set_arg(args: &JsonObject) -> Result<Option<i64>, ToolError> {
     Ok(Some(ws))
 }
 
+fn weapon_set_add_row(mut row: Value, scored_row: &Value, path: &Value, ws: i64, max_points: f64) -> Option<Value> {
+    if path.get("blocked").and_then(Value::as_str).is_some() {
+        return None;
+    }
+    let cost = path["cost"].as_i64().unwrap_or(0);
+    if cost <= 0 || cost as f64 > max_points {
+        return None;
+    }
+    let scored_dist = scored_row.get("pathDist").and_then(Value::as_f64).map(|d| d.round() as i64);
+    if scored_dist.is_some_and(|d| d != cost) {
+        row["weaponSetPathDetour"] = json!(true);
+    }
+    row["pointsToReach"] = json!(cost);
+    row["weaponSet"] = json!(ws);
+    row["path"] = path["path"].clone();
+    Some(row)
+}
+
 /// PoB lets a tree spend more points than the level has; a tool call must not, so `cost` is checked before allocating.
 fn refuse_over_budget(ctx: &ToolContext, cost: &Value) -> Result<(), ToolError> {
     if let Some(why) = cost.get("blocked").and_then(Value::as_str) {
@@ -2196,35 +2214,36 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             if !known.contains(&stat) {
                 return Err(ToolError::Invalid(format!("{stat} is not a stat the scan can score. Use one of: {}", known.join(", "))));
             }
-            // allocated nodes are at distance 0, so a depth limit keeps every one of them
-            let prev_ws = if ws > 0 {
-                Some(ctx.call("set_weapon_set_quiet", json!({ "set": ws }))?)
+            // Allocated nodes are at distance 0, so a depth limit keeps every one of them.
+            // Score weapon-set scans on a spare engine so the main engine's active set,
+            // main skill, unsaved flag, and node.power heatmap stay untouched.
+            let (scored, scored_main) = if ws > 0 {
+                let xml = ctx.call("save_build_xml", Value::Null)?["xml"]
+                    .as_str()
+                    .ok_or_else(|| ToolError::Failed("save_build_xml returned no xml".into()))?
+                    .to_string();
+                let pool = ctx.pool();
+                let spare = pool.spare();
+                spare.wait_ready().map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
+                spare
+                    .call("load_build_xml", json!({ "xml": xml, "name": "tree_suggest" }))
+                    .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
+                let switched = spare
+                    .call("set_weapon_set_quiet", json!({ "set": ws }))
+                    .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?
+                    .result;
+                let scored = pob_engine::pool::power_scan_with_fallback(
+                    &spare, &pool, Some(&stat), Some(max_points), &|_, _| {}, &|_| {},
+                )
+                .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
+                (scored, switched.get("activeMainSocketGroup").cloned())
             } else {
-                None
+                let scored = pob_engine::pool::power_scan_with_fallback(
+                    &ctx.engine(), &ctx.pool(), Some(&stat), Some(max_points), &|_, _| {}, &|_| {},
+                )
+                .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
+                (scored, None)
             };
-            let scored_res = pob_engine::pool::power_scan_with_fallback(
-                &ctx.engine(), &ctx.pool(), Some(&stat), Some(max_points), &|_, _| {}, &|_| {},
-            );
-            let scored_main = prev_ws.as_ref().and_then(|s| s.get("activeMainSocketGroup")).cloned();
-            if let Some(prev) = prev_ws {
-                if prev["changed"] == Value::Bool(true) {
-                    if let Err(err) = ctx.call(
-                        "set_weapon_set_quiet",
-                        json!({
-                            "set": prev["set"],
-                            "mainSocketGroup": prev["mainSocketGroup"],
-                            "skillNumber": prev["skillNumber"],
-                            "modFlag": prev["modFlag"],
-                        }),
-                    ) {
-                        let msg = match err {
-                            ToolError::Invalid(s) | ToolError::Failed(s) => s,
-                        };
-                        log::warn!("tree_suggest: failed to restore weapon set {}: {msg}", prev["set"]);
-                    }
-                }
-            }
-            let scored = scored_res.map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
             let report = scored.get("report").and_then(Value::as_array).cloned().unwrap_or_default();
             let f = |r: &Value, k: &str| r.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             let keep_type = |r: &Value| node_type.as_deref().is_none_or(|t| r.get("type").and_then(Value::as_str) == Some(t));
@@ -2264,21 +2283,9 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                 if ws > 0 {
                     let Some(id) = r.get("id").and_then(Value::as_i64) else { continue };
                     let Ok(path) = ctx.call("node_path", json!({ "id": id, "weaponSet": ws })) else { continue };
-                    if path.get("blocked").and_then(Value::as_str).is_some() {
-                        continue;
+                    if let Some(row) = weapon_set_add_row(v, r, &path, ws, max_points) {
+                        best_rows.push(row);
                     }
-                    let cost = path["cost"].as_i64().unwrap_or(0);
-                    if cost <= 0 || cost as f64 > max_points {
-                        continue;
-                    }
-                    let scored_dist = r.get("pathDist").and_then(Value::as_f64).map(|d| d.round() as i64);
-                    if scored_dist.is_some_and(|d| d != cost) {
-                        v["weaponSetPathDetour"] = json!(true);
-                    }
-                    v["pointsToReach"] = json!(cost);
-                    v["weaponSet"] = json!(ws);
-                    v["path"] = path["path"].clone();
-                    best_rows.push(v);
                     continue;
                 }
                 if r.get("type").and_then(Value::as_str) == Some("Keystone") {
@@ -2939,9 +2946,33 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{defs, instructions, weapon_set_arg, weighted_trade_params, with_credit, POE1_TEXT};
+    use super::{defs, instructions, weapon_set_add_row, weapon_set_arg, weighted_trade_params, with_credit, POE1_TEXT};
     use crate::game::Game;
     use serde_json::json;
+
+    #[test]
+    fn tree_suggest_weapon_set_row_filtering() {
+        let row = json!({ "id": 10, "name": "Node" });
+        let blocked = json!({ "cost": 2, "blocked": "Cannot allocate keystones", "path": [1, 10] });
+        assert!(weapon_set_add_row(row.clone(), &json!({ "pathDist": 2 }), &blocked, 1, 5.0).is_none());
+
+        let too_far = json!({ "cost": 6, "path": [1, 2, 3, 4, 5, 10] });
+        assert!(weapon_set_add_row(row.clone(), &json!({ "pathDist": 3 }), &too_far, 1, 5.0).is_none());
+
+        let zero = json!({ "cost": 0, "path": [] });
+        assert!(weapon_set_add_row(row.clone(), &json!({ "pathDist": 0 }), &zero, 1, 5.0).is_none());
+
+        let detour = json!({ "cost": 4, "path": [1, 2, 3, 10] });
+        let out = weapon_set_add_row(row.clone(), &json!({ "pathDist": 2.0 }), &detour, 2, 5.0).unwrap();
+        assert_eq!(out["weaponSet"], 2);
+        assert_eq!(out["pointsToReach"], 4);
+        assert_eq!(out["weaponSetPathDetour"], true);
+        assert_eq!(out["path"], json!([1, 2, 3, 10]));
+
+        let direct = json!({ "cost": 2, "path": [1, 10] });
+        let out = weapon_set_add_row(row, &json!({ "pathDist": 2.0 }), &direct, 1, 5.0).unwrap();
+        assert!(out.get("weaponSetPathDetour").is_none());
+    }
 
     #[test]
     fn weapon_set_schema_and_validation_match_game() {
