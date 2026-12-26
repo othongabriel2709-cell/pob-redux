@@ -48,8 +48,8 @@ ones per point plus the weakest allocated ones. To reach a notable, find it with
 for a route — it takes an objective (defence, damage, speed, attributes, or a stat substring) and a max_extra \
 point budget, so \"path to X optimising for defence\" is one call — and alloc_path to take it. Most of this \
 tree is attribute nodes, so call set_attribute_choice (1 Str, 2 Dex, 3 Int) before pathing when the user \
-says which they want. Change the build with alloc_node / dealloc_node / select_class / set_level (in PoE2, alloc_node, \
-alloc_path, path_plan and node_path_cost take `weapon_set`: 0 main tree, 1/2/3 weapon set passives; keystones, jewel sockets and campaign rewards stay on the main tree), \
+says which they want. Change the build with alloc_node / dealloc_node / select_class / set_level (in PoE2, tree_suggest, \
+path_plan, node_path_cost, alloc_node and alloc_path take `weapon_set`: 0 main tree, 1/2/3 weapon set passives; keystones, jewel sockets and campaign rewards stay on the main tree), \
 equip_item_raw / unequip_item / set_flask_active, add_gem / set_gem / remove_gem / set_main_skill, set_config, and set_notes. For better \
 supports on an active skill, optimise_skills searches multi-pass swaps within attribute and resource budgets while preserving utility/clear supports by default. For better \
 gear, optimise_gear searches the real mod pool for every slot and scores each candidate with PoB, keeping \
@@ -127,7 +127,7 @@ const ASSISTANT_BASE_POE2: &str = "You drive the build open in PoB Redux (Path o
 Every number comes from Path of Building's calculation engine, and changes appear in the app immediately. \
 Use path_plan (objective: defence, damage, speed, attributes, or a stat substring; max_extra budget) and alloc_path to route to notables; \
 call set_attribute_choice (1 Str, 2 Dex, 3 Int) before pathing when the user wants a specific travel attribute. \
-Pass `weapon_set` (0 main tree, 1/2/3 weapon set passives) to alloc_node, alloc_path, path_plan or node_path_cost. \
+Pass `weapon_set` (0 main tree, 1/2/3 weapon set passives) to tree_suggest, path_plan, node_path_cost, alloc_node or alloc_path — evaluate weapon sets separately when optimising. \
 For shopping with weighted_trade_link, ask for league and per-slot price cap with currency if unclear, and return one search per item. \
 Manage alternate trees, gear sets, skill sets and whole loadouts with the _spec, _item_set, _skill_set and _loadout tools.";
 
@@ -617,7 +617,7 @@ fn defs_poe2() -> Vec<ToolDef> {
         ),
         ro(
             "tree_suggest",
-            "Score every main-tree node for one stat by running PoB's calculation with it allocated (or, for allocated nodes, as it stands), and return the best unallocated nodes by gain per point along their path (`bestToAdd`) plus the allocated nodes the build would miss least (`weakestAllocated`: `lossIfRemoved` and how many allocated nodes depend on each; a path node with dependents cannot go alone). `stat` is a PoB output key: Identity (combined DPS, identity-weighted defence, stacked stats, and keystone invariants), Life, TotalEHP, Armour, Evasion, EnergyShield, CombinedDPS, TotalDPS, FullDPS, AverageDamage, Speed, CritChance, BlockChance, EffectiveMovementSpeedMod, Str, Dex, Int, LifeRegen, LifeLeechRate, Mana, and the *TakenHit keys; list_power_stats has them all. Takes a few seconds. Path costs are from the current tree; use path_plan or alloc_node to take one. A node whose route runs through weapon set passives is listed in `throughWeaponSetPassives` instead: `pointsToReach` there is the main tree points it really costs, `weaponSetPassivesMoved` how many of those passives would move into the main tree, and its gain was scored without that move.",
+            "Score every main-tree node for one stat by running PoB's calculation with it allocated (or, for allocated nodes, as it stands), and return the best unallocated nodes by gain per point along their path (`bestToAdd`) plus the allocated nodes the build would miss least (`weakestAllocated`: `lossIfRemoved` and how many allocated nodes depend on each; a path node with dependents cannot go alone). `stat` is a PoB output key: Identity (combined DPS, identity-weighted defence, stacked stats, and keystone invariants), Life, TotalEHP, Armour, Evasion, EnergyShield, CombinedDPS, TotalDPS, FullDPS, AverageDamage, Speed, CritChance, BlockChance, EffectiveMovementSpeedMod, Str, Dex, Int, LifeRegen, LifeLeechRate, Mana, and the *TakenHit keys; list_power_stats has them all. Takes a few seconds. Path costs are from the current tree; use path_plan or alloc_node to take one. Pass `weapon_set` (1/2/3) to score on a spare engine inside that weapon set (returns `scoredInWeaponSet`, `scoredMainSocketGroup`, and `weaponSetPathDetour` when the route detours around another set or global node). A node whose route runs through weapon set passives is listed in `throughWeaponSetPassives` instead: `pointsToReach` there is the main tree points it really costs, `weaponSetPassivesMoved` how many of those passives would move into the main tree, and its gain was scored without that move.",
             obj(
                 json!({
                     "stat": prop("string", "Output key to score (default CombinedDPS)"),
@@ -2272,6 +2272,8 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             weakest.sort_by(|a, b| f(b, "power").partial_cmp(&f(a, "power")).unwrap_or(std::cmp::Ordering::Equal));
             let mut best_rows: Vec<Value> = Vec::new();
             let mut via_weapon_set: Vec<Value> = Vec::new();
+            let max_ws_checks = limit.saturating_mul(6).max(30);
+            let mut ws_checks = 0usize;
             for r in &add {
                 if best_rows.len() >= limit {
                     break;
@@ -2281,7 +2283,11 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                 v["gainPerPointOnPath"] = json!(f(r, "pathPower"));
                 v["pointsToReach"] = r.get("pathDist").cloned().unwrap_or(Value::Null);
                 if ws > 0 {
+                    if ws_checks >= max_ws_checks {
+                        break;
+                    }
                     let Some(id) = r.get("id").and_then(Value::as_i64) else { continue };
+                    ws_checks += 1;
                     let Ok(path) = ctx.call("node_path", json!({ "id": id, "weaponSet": ws })) else { continue };
                     if let Some(row) = weapon_set_add_row(v, r, &path, ws, max_points) {
                         best_rows.push(row);

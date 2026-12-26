@@ -13726,19 +13726,30 @@ M.set_weapon_set_quiet = function(p)
 	local changed = false
 	if from ~= to or (wantedMain ~= nil and wantedMain ~= prevMain) or (wantedSkillNum ~= nil and wantedSkillNum ~= prevSkillNum) then
 		changed = true
-		itemUtil.setWeaponSet(itemsTab.activeItemSet, to)
-		local targetMain = wantedMain or calcsSelection.mainFor(to)
-		if targetMain then
-			build.mainSocketGroup = targetMain
-		end
-		if build.calcsTab and build.calcsTab.input then
-			if wantedSkillNum ~= nil then
-				build.calcsTab.input.skill_number = wantedSkillNum
-			elseif targetMain then
-				build.calcsTab.input.skill_number = targetMain
+		local ok, err = pcall(function()
+			itemUtil.setWeaponSet(itemsTab.activeItemSet, to)
+			local targetMain = wantedMain or calcsSelection.mainFor(to)
+			if targetMain then
+				build.mainSocketGroup = targetMain
 			end
+			if build.calcsTab and build.calcsTab.input then
+				if wantedSkillNum ~= nil then
+					build.calcsTab.input.skill_number = wantedSkillNum
+				elseif targetMain then
+					build.calcsTab.input.skill_number = targetMain
+				end
+			end
+			refresh()
+		end)
+		if not ok then
+			itemUtil.setWeaponSet(itemsTab.activeItemSet, from)
+			build.mainSocketGroup = prevMain
+			if build.calcsTab and build.calcsTab.input then
+				build.calcsTab.input.skill_number = prevSkillNum
+			end
+			build.modFlag = prevModFlag
+			error(err, 0)
 		end
-		refresh()
 		if hasModFlag then
 			build.modFlag = p.modFlag == true
 		else

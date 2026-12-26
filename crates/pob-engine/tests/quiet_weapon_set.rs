@@ -83,6 +83,11 @@ fn quiet_weapon_set_switch_updates_calculation_without_marking_unsaved() {
     );
     assert_eq!(hit(), set1_hit);
     assert_eq!(engine.eval("return launch.main.modes.BUILD.modFlag").unwrap(), Value::Bool(false));
+
+    // Invalid weapon set numbers must fail cleanly without mutating state.
+    for bad in [json!(0), json!(3), json!("bad")] {
+        assert!(engine.call("set_weapon_set_quiet", &json!({ "set": bad })).is_err(), "expected error for set={bad}");
+    }
     let _ = std::fs::remove_dir_all(user_dir);
 }
 
