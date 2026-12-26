@@ -2270,6 +2270,8 @@
   "tree_undo_title": "Undo (Ctrl+Z)",
   "tree_redo": "Redo",
   "tree_redo_title": "Redo (Ctrl+Y)",
+  "tree_copy_id": "Copy node ID",
+  "tree_id_copied": "Copied",
   "tree_import_link": "Import link",
   "tree_import_link_title": "Import a pathofexile.com tree link",
   "tree_export_link": "Export link",

@@ -1854,6 +1854,8 @@
   "tree_undo_title": "Desfazer (Ctrl+Z)",
   "tree_redo": "Refazer",
   "tree_redo_title": "Refazer (Ctrl+Y)",
+  "tree_copy_id": "Copiar ID do nó",
+  "tree_id_copied": "Copiado",
   "tree_import_link": "Importar link",
   "tree_import_link_title": "Importar um link de árvore do pathofexile.com",
   "tree_export_link": "Exportar link",

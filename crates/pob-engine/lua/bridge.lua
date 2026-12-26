@@ -4379,7 +4379,8 @@ end
 M.search_tree = function(p)
 	ensureBuild()
 	p = p or {}
-	local query = p.query and tostring(p.query):lower() or nil
+	local query = p.query and tostring(p.query):lower():match("^%s*(.-)%s*$") or nil
+	local idQuery = query and tonumber(query:match("^#(%d+)$") or query:match("^id:(%d+)$") or query:match("^(%d+)$")) or nil
 	local limit = tonumber(p.limit) or 200
 	local results, matched = array({}), {}
 	for id, node in pairs(build.spec.nodes) do
@@ -4393,11 +4394,17 @@ M.search_tree = function(p)
 			end
 		end
 		if include and query and query ~= "" then
-			local hay = (node.dn or node.name or ""):lower()
-			if not hay:find(query, 1, true) then
+			if idQuery and id == idQuery then
+				include = true
+			elseif query:match("^#") or query:match("^id:") then
 				include = false
-				for _, line in ipairs(node.sd or {}) do
-					if line:lower():find(query, 1, true) then include = true break end
+			else
+				local hay = (node.dn or node.name or ""):lower()
+				if not hay:find(query, 1, true) then
+					include = false
+					for _, line in ipairs(node.sd or {}) do
+						if line:lower():find(query, 1, true) then include = true break end
+					end
 				end
 			end
 		end

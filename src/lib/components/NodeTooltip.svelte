@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { writeText } from "@tauri-apps/plugin-clipboard-manager";
   import type { NodeCompare } from "$lib/engine.svelte";
   import type { TNode } from "$lib/tree/model";
   import PobText from "$lib/components/PobText.svelte";
@@ -60,6 +61,14 @@
     foot?: Snippet;
   } = $props();
   const locKeywords = $derived(gameLocale.keywords(keywords));
+  let idCopied = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+  function copyNodeId() {
+    void writeText(String(node.id)).catch(() => {});
+    idCopied = true;
+    if (copiedTimer) clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (idCopied = false), 1200);
+  }
 </script>
 
 {#snippet line(s: string)}{const shown = $derived(gameLocale.statLine(s))}{const linked = $derived(locKeywords?.lines[s])}{#if linked && locKeywords}<KeywordText text={gameLocale.keywordLine(linked, shown, locKeywords.keywords)} keywords={locKeywords.keywords} {onpeek} {onleave} {onpin} />{:else}{shown}{/if}{/snippet}
@@ -138,7 +147,13 @@
   {/if}
   <div class="tip-foot num">
     {@render foot?.()}
-    {#if node.id > 0}<span class="dim">#{node.id}</span>{/if}
+    {#if node.id > 0}
+      {#if interactive}
+        <button class="tip-id dim" title={m.tree_copy_id()} onclick={copyNodeId}>{idCopied ? m.tree_id_copied() : `#${node.id}`}</button>
+      {:else}
+        <span class="dim">#{node.id}</span>
+      {/if}
+    {/if}
   </div>
 </div>
 
@@ -303,5 +318,16 @@
     border-top: 1px solid var(--line-0);
     font-size: var(--fs-xs);
     color: var(--fg-1);
+  }
+  .tip-id {
+    appearance: none;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    cursor: var(--cursor-pointer, pointer);
+  }
+  .tip-id:hover {
+    color: var(--fg-0);
   }
 </style>
