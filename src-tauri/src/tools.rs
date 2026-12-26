@@ -785,6 +785,12 @@ setting for the whole tree. It applies to nodes allocated from then on, so set i
                     "slots": { "type": "array", "items": { "type": "string" }, "description": "Slot names to optimise (default: every equipped non-unique slot)" },
                     "item_level": prop("integer", "Item level for the mod pool (default: the character's level, at most 82)"),
                     "range": prop("number", "Roll within each tier, 0 to 1 (default 1)"),
+                    "focus": { "type": "array", "items": { "type": "string" }, "description": "Extra PoB stat keys to prioritize" },
+                    "require_mods": { "type": "array", "items": { "type": "string" }, "description": "Mod keywords to prefer" },
+                    "block_mods": { "type": "array", "items": { "type": "string" }, "description": "Mod keywords to exclude" },
+                    "resist": prop("number", "Elemental resist target (default 75)"),
+                    "chaos": prop("number", "Chaos resist target (default 0)"),
+                    "keep_spirit": prop("boolean", "Protect current/unreserved Spirit"),
                     "apply": prop("boolean", "Equip every proposal (default false)")
                 }),
                 &[],
@@ -1330,7 +1336,13 @@ fn adapt_for_poe1(defs: &mut Vec<ToolDef>) {
                 props["cluster_skill"] = prop("string", "Cluster jewel only: the enchant skill whose notables to list, by name or id (default: the first by name)");
                 d.description.push_str(" For a cluster jewel, `cluster` gives the enchant skills and the passive count range.");
             }
-            "optimise_gear" => d.description.push_str(" Flasks are left alone. Influence, sockets and Eldritch implicits also carry over from the item a proposal replaces, and `carried` lists the implicits too."),
+            "optimise_gear" => {
+                if let Some(p) = props.as_object_mut() {
+                    p.remove("keep_spirit");
+                }
+                props["cap_suppression"] = prop("boolean", "Penalize Spell Suppression below 100");
+                d.description.push_str(" Flasks are left alone. Influence, sockets and Eldritch implicits also carry over from the item a proposal replaces, and `carried` lists the implicits too.");
+            }
             "weighted_trade_link" => {
                 props["currency"]["description"] = json!("Trade currency ID, e.g. divine, chaos, exalted, or equivalent (chaos equivalent)");
                 props["realm"] = json!({ "type": "string", "enum": ["pc", "xbox", "sony"], "description": "Default: pc" });
@@ -2501,6 +2513,13 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                     "slots": slots,
                     "itemLevel": arg_i64(args, "item_level")?,
                     "range": args.get("range").and_then(Value::as_f64),
+                    "focus": arg_list(args, "focus"),
+                    "requireMods": arg_list(args, "require_mods"),
+                    "blockMods": arg_list(args, "block_mods"),
+                    "resist": args.get("resist").and_then(Value::as_f64),
+                    "chaos": args.get("chaos").and_then(Value::as_f64),
+                    "keepSpirit": arg_bool(args, "keep_spirit"),
+                    "capSuppression": arg_bool(args, "cap_suppression"),
                 }),
             )?;
             // The raw text is what equips a proposal; the model does not need

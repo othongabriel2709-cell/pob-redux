@@ -16727,9 +16727,12 @@ function gearUtil.optDpsValue(x, stat)
 	return math.max(x.CombinedDPS or 0, x.MinionDPS or gearUtil.optMinionDps(x))
 end
 
-function gearUtil.optHeadline(o)
+function gearUtil.optHeadline(o, extraKeys)
 	local out = {}
 	for _, k in ipairs(gearUtil.OPT_HEADLINE) do out[k] = o[k] or 0 end
+	if type(extraKeys) == "table" then
+		for _, k in ipairs(extraKeys) do out[k] = o[k] or 0 end
+	end
 	out.MinionDPS = gearUtil.optMinionDps(o)
 	return out
 end
@@ -17667,6 +17670,18 @@ function gearUtil.optScore(o, base, w, cfg)
 		local sup = math.min(100, o.SpellSuppressionChance or 0)
 		if sup < 100 then s = s - (100 - sup) * 0.025 end
 	end
+	if type(cfg.focus) == "table" then
+		for _, k in ipairs(cfg.focus) do
+			if type(k) == "string" and k ~= "" then
+				local bv, cv = tonumber(base[k]) or 0, tonumber(o[k]) or 0
+				if k:find("Resist", 1, true) then
+					s = s + (cv - bv) * 0.015
+				else
+					s = s + 0.5 * lr(cv, bv)
+				end
+			end
+		end
+	end
 	return s
 end
 
@@ -18230,7 +18245,7 @@ function gearUtil.optimiseSlot(slotName, cfg, w, base, itemLevel, range, title)
 		raw = item.raw,
 		evaluations = evals,
 		preferredGain = gain,
-		output = bestOutput and gearUtil.optHeadline(bestOutput) or null,
+		output = bestOutput and gearUtil.optHeadline(bestOutput, cfg.focus) or null,
 		item = item,
 	}
 end
@@ -18323,6 +18338,7 @@ function gearUtil.runGearOpt(p)
 		blockMods = gearUtil.normKeywords(p.blockMods),
 		requireMods = gearUtil.normKeywords(p.requireMods),
 		matchedMods = {},
+		focus = nil,
 		bases = type(p.bases) == "table" and p.bases or nil,
 		keys = optKeys,
 		identity = identityUtil.read(optKeys),
@@ -18351,7 +18367,21 @@ function gearUtil.runGearOpt(p)
 			end
 		end
 	end
-	local before = gearUtil.optHeadline(build.calcsTab.mainOutput or {})
+	local rawBase = build.calcsTab.mainOutput or {}
+	if type(p.focus) == "table" and #p.focus > 0 then
+		local resolved = {}
+		for _, k in ipairs(p.focus) do
+			if type(k) == "string" and k ~= "" then
+				local real = resolveStatKey(rawBase, k)
+				if not real or type(rawBase[real]) ~= "number" then
+					error("unknown focus stat " .. k, 0)
+				end
+				resolved[#resolved + 1] = real
+			end
+		end
+		if #resolved > 0 then cfg.focus = resolved end
+	end
+	local before = gearUtil.optHeadline(rawBase, cfg.focus)
 	local original = {}
 	for _, s in ipairs(slots) do
 		local slot = build.itemsTab.slots[s]
@@ -18366,7 +18396,7 @@ function gearUtil.runGearOpt(p)
 		for i, slotName in ipairs(slots) do
 			gearUtil.optProgress(i - 1, #slots, slotName, slotName)
 			coroutine.yield()
-			local stepBefore = gearUtil.optHeadline(build.calcsTab.mainOutput or {})
+			local stepBefore = gearUtil.optHeadline(build.calcsTab.mainOutput or {}, cfg.focus)
 			local title = (p.titlePrefix or "Optimized") .. " " .. slotName
 			local prop, why = gearUtil.optimiseSlot(slotName, cfg, w, before, itemLevel, range, title)
 			if prop then
@@ -18377,7 +18407,7 @@ function gearUtil.runGearOpt(p)
 				build.itemsTab:PopulateSlots()
 				added[#added + 1] = prop.item
 				refresh()
-				local after = gearUtil.optHeadline(build.calcsTab.mainOutput or {})
+				local after = gearUtil.optHeadline(build.calcsTab.mainOutput or {}, cfg.focus)
 				-- The slot calculator still counts skills the old item grants; equipped, they are gone.
 				if gearUtil.optScore(after, before, w, cfg) + prop.preferredGain <= gearUtil.optScore(stepBefore, before, w, cfg) + 1e-9 then
 					build.itemsTab.slots[slotName]:SetSelItemId(original[slotName])
@@ -18395,7 +18425,7 @@ function gearUtil.runGearOpt(p)
 			end
 		end
 	end)
-	local after = gearUtil.optHeadline(build.calcsTab.mainOutput or {})
+	local after = gearUtil.optHeadline(build.calcsTab.mainOutput or {}, cfg.focus)
 	-- Put the original gear back; the proposals live on as raw text.
 	gearUtil.restoreGear(original, added)
 	if gearUtil.gearOpt then gearUtil.gearOpt.restore = nil end
@@ -18421,6 +18451,29 @@ function gearUtil.runGearOpt(p)
 		summary = string.format("%d item%s proposed, not equipped yet: %s.", #proposals, #proposals == 1 and "" or "s", #parts > 0 and table.concat(parts, ", ") or "no change")
 		if #skippedText > 0 then summary = summary .. " Skipped: " .. table.concat(skippedText, ", ") end
 	end
+	local function resistCap(elem)
+		local ri = optKeys.resists and optKeys.resists[elem]
+		if ri and (ri.skip or ri.dotOnly) then return nil end
+		return math.min(cfg.resist, ri and ri.max or cfg.resist)
+	end
+	local headroom = {
+		strMargin = (after.Str or 0) - (after.ReqStr or 0),
+		dexMargin = (after.Dex or 0) - (after.ReqDex or 0),
+		intMargin = (after.Int or 0) - (after.ReqInt or 0),
+	}
+	for _, elem in ipairs({ "Fire", "Cold", "Lightning" }) do
+		local cap = resistCap(elem)
+		headroom[elem:lower() .. "ResistMargin"] = cap and ((after[elem .. "Resist"] or 0) - cap) or null
+	end
+	local chaosInfo = optKeys.resists and optKeys.resists.Chaos
+	if optKeys.chaosImmune or (chaosInfo and chaosInfo.skip) then
+		headroom.chaosResistMargin = null
+	else
+		local eleToChaos = (optKeys.eleToChaos or 0) >= 25
+		local chaosTarget = eleToChaos and math.max(cfg.chaos, math.min(75, chaosInfo and chaosInfo.max or 75)) or cfg.chaos
+		headroom.chaosResistMargin = (after.ChaosResist or 0) - chaosTarget
+	end
+	if IS_POE2 then headroom.spiritUnreserved = after.SpiritUnreserved or 0 end
 	return {
 		summary = summary,
 		preset = p.preset or (p.weights and "custom" or "balanced"),
@@ -18432,6 +18485,7 @@ function gearUtil.runGearOpt(p)
 		before = before,
 		after = after,
 		delta = gearUtil.optDelta(before, after),
+		headroom = headroom,
 		proposals = proposals,
 		skipped = skipped,
 		unmatchedMods = unmatchedMods,
