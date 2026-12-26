@@ -67,6 +67,48 @@ fn path_plan_respects_weapon_set_rules_in_poe2() {
         .as_i64()
         .unwrap();
     assert!(engine.call("path_plan", &json!({ "id": keystone, "weaponSet": 1 })).is_err());
+
+    // A weapon set 1 plan must never root from a node allocated in weapon set 2.
+    let ws2_branch = engine
+        .eval(
+            r#"local spec = launch.main.modes.BUILD.spec
+            for id, n in pairs(spec.nodes) do
+                if not n.alloc and n.path and #n.path == 1 and n.pathRoot and (n.pathRoot.allocMode or 0) == 0 and not n.ascendancyName and not n.isCampaignReward and not n.isMultipleChoiceVariant and n.type ~= "Keystone" and n.type ~= "Socket" and not n.containJewelSocket then
+                    for _, adj in ipairs(n.linked or {}) do
+                        if not adj.alloc and adj.type ~= "Keystone" and adj.type ~= "Socket" and not adj.containJewelSocket and not adj.ascendancyName and not adj.isCampaignReward and not adj.isMultipleChoiceVariant then
+                            local touches_main_or_1 = false
+                            for _, k in ipairs(adj.linked or {}) do
+                                if k.alloc and (k.allocMode == 0 or k.allocMode == 1) then touches_main_or_1 = true break end
+                            end
+                            if not touches_main_or_1 then return { id, adj.id } end
+                        end
+                    end
+                end
+            end
+            error("no isolated branch for set 2")"#,
+        )
+        .unwrap();
+    let ws2_root = ws2_branch[0].as_i64().unwrap();
+    let ws2_tip = ws2_branch[1].as_i64().unwrap();
+    call(&engine, "alloc_node", json!({ "id": ws2_root, "weaponSet": 2 }));
+    if let Ok(plan_from_ws2) = engine.call("path_plan", &json!({ "id": ws2_tip, "weaponSet": 1, "max_extra": 2 })) {
+        let p_ids: Vec<i64> = plan_from_ws2["path"].as_array().unwrap().iter().map(|s| s["id"].as_i64().unwrap()).collect();
+        assert!(!p_ids.is_empty(), "empty path for ws2_root={ws2_root} ws2_tip={ws2_tip}: {plan_from_ws2}");
+        assert!(!p_ids.contains(&ws2_root), "path_plan(weaponSet: 1) must not traverse set 2 node {ws2_root}: {p_ids:?}");
+        let first_id = p_ids[0];
+        let valid_root = engine
+            .eval(&format!(
+                r#"local n = launch.main.modes.BUILD.spec.nodes[{first_id}]
+                for _, adj in ipairs(n.linked or {{}}) do
+                    if adj.alloc and (adj.allocMode == 0 or adj.allocMode == 1) then return true end
+                end
+                return false"#
+            ))
+            .unwrap()
+            .as_bool()
+            .unwrap();
+        assert!(valid_root, "path_plan(weaponSet: 1) rooted from non-main/non-set-1 node via {first_id}");
+    }
     let _ = std::fs::remove_dir_all(user_dir);
 }
 

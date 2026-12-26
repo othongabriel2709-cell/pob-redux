@@ -4269,6 +4269,9 @@ M.path_plan = function(p)
 	end
 
 	local blocked = mode > 0 and weaponSetBlock(node, mode) or nil
+	if not blocked and mode > 0 and node.isCampaignReward then
+		blocked = "Campaign reward nodes stay on the main tree"
+	end
 	if blocked then error(blocked, 0) end
 
 	-- Anointing an amulet grants a notable outright ("Allocates <notable>"),
@@ -4286,11 +4289,9 @@ M.path_plan = function(p)
 
 	local shortest = #node.path
 	if mode > 0 then
-		local ok, eff = pcall(withAllocMode, mode, spec.GetEffectiveAllocationPath, spec, node)
-		if ok and not eff then
-			error(string.format("No path reaches node %d in weapon set %d", node.id, mode), 0)
-		end
-		shortest = #((ok and eff) or node.path)
+		local wsPath, _, pathErr = nodeUtil.weaponSetPath(node, mode)
+		if pathErr then error(pathErr, 0) end
+		shortest = #wsPath
 	end
 	local budget = shortest + maxExtra
 
