@@ -623,7 +623,8 @@ fn defs_poe2() -> Vec<ToolDef> {
                     "stat": prop("string", "Output key to score (default CombinedDPS)"),
                     "limit": prop("integer", "Rows per list (default 15)"),
                     "max_points": prop("integer", "Only unallocated nodes within this many points (default 8)"),
-                    "node_type": { "type": "string", "enum": ["Notable", "Keystone", "Normal"], "description": "Only nodes of this type (default: all)" }
+                    "node_type": { "type": "string", "enum": ["Notable", "Keystone", "Normal"], "description": "Only nodes of this type (default: all)" },
+                    "weapon_set": prop("integer", "0 = main tree (default), 1/2/3 = weapon set")
                 }),
                 &[],
             ),
@@ -1296,7 +1297,7 @@ fn adapt_for_poe1(defs: &mut Vec<ToolDef>) {
                     p.remove("option");
                 }
             }
-            "alloc_path" | "node_path_cost" | "path_plan" => {
+            "alloc_path" | "node_path_cost" | "path_plan" | "tree_suggest" => {
                 if let Some(p) = props.as_object_mut() {
                     p.remove("weapon_set");
                 }
@@ -2161,6 +2162,28 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             let limit = arg_i64(args, "limit")?.unwrap_or(15).clamp(1, 60) as usize;
             let max_points = arg_i64(args, "max_points")?.unwrap_or(8).max(1) as f64;
             let node_type = arg_str(args, "node_type").filter(|s| !s.trim().is_empty());
+            let ws = weapon_set_arg(args)?.unwrap_or(0);
+            let ws_nodes: Option<std::collections::HashSet<i64>> = if ws > 0 {
+                if ctx.game() == Game::Poe1 {
+                    return Err(ToolError::Invalid("weapon set passives are only supported in Path of Exile 2".into()));
+                }
+                let tree = ctx.call("get_tree_state", Value::Null)?;
+                let count = tree["weaponSetCount"].as_i64().unwrap_or(2);
+                if ws > count {
+                    return Err(ToolError::Failed(format!("weapon set {ws} is not available (this build has {count} weapon sets)")));
+                }
+                let key = format!("weaponSet{ws}Nodes");
+                Some(
+                    tree[&key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .collect(),
+                )
+            } else {
+                None
+            };
             let mut known: Vec<String> = ctx.call("power_stats", Value::Null)?["stats"]
                 .as_array()
                 .into_iter()
@@ -2194,7 +2217,11 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             add.sort_by(|a, b| f(b, "pathPower").partial_cmp(&f(a, "pathPower")).unwrap_or(std::cmp::Ordering::Equal));
             let mut weakest: Vec<&Value> = report
                 .iter()
-                .filter(|r| r.get("allocated") == Some(&Value::Bool(true)) && keep_type(r))
+                .filter(|r| {
+                    r.get("allocated") == Some(&Value::Bool(true))
+                        && keep_type(r)
+                        && ws_nodes.as_ref().is_none_or(|set| r["id"].as_i64().is_some_and(|id| set.contains(&id)))
+                })
                 .collect();
             // PoB scores an allocated node as (stat without it - stat now), so the
             // least negative number is the node the build would miss least.
@@ -2209,6 +2236,22 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                 v["gainIfAllocated"] = json!(f(r, "power"));
                 v["gainPerPointOnPath"] = json!(f(r, "pathPower"));
                 v["pointsToReach"] = r.get("pathDist").cloned().unwrap_or(Value::Null);
+                if ws > 0 {
+                    let Some(id) = r.get("id").and_then(Value::as_i64) else { continue };
+                    let Ok(path) = ctx.call("node_path", json!({ "id": id, "weaponSet": ws })) else { continue };
+                    if path.get("blocked").and_then(Value::as_str).is_some() {
+                        continue;
+                    }
+                    let cost = path["cost"].as_i64().unwrap_or(0);
+                    if cost <= 0 || cost as f64 > max_points {
+                        continue;
+                    }
+                    v["pointsToReach"] = json!(cost);
+                    v["weaponSet"] = json!(ws);
+                    v["path"] = path["path"].clone();
+                    best_rows.push(v);
+                    continue;
+                }
                 if r.get("type").and_then(Value::as_str) == Some("Keystone") {
                     if let Some(stats) = r.get("stats").filter(|s| s.is_array()) {
                         v["stats"] = stats.clone();
@@ -2244,7 +2287,7 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                     v
                 })
                 .collect();
-            read(json!({
+            let mut out = json!({
                 "stat": scored.get("stat").cloned().unwrap_or(json!(stat)),
                 "label": scored.get("label").cloned().unwrap_or(Value::Null),
                 "bestToAdd": best_rows,
@@ -2252,7 +2295,11 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                 "weakestAllocated": weak_rows,
                 "scanned": report.len(),
                 "ms": scored.get("ms").cloned().unwrap_or(Value::Null),
-            }))
+            });
+            if ws > 0 {
+                out["weaponSet"] = json!(ws);
+            }
+            read(out)
         }
         "list_power_stats" => {
             let mut out = ctx.call("power_stats", Value::Null)?;
@@ -2865,7 +2912,7 @@ mod tests {
 
     #[test]
     fn weapon_set_schema_and_validation_match_game() {
-        for name in ["alloc_node", "alloc_path", "node_path_cost", "path_plan"] {
+        for name in ["alloc_node", "alloc_path", "node_path_cost", "path_plan", "tree_suggest"] {
             let poe2 = defs(Game::Poe2).into_iter().find(|t| t.name == name).unwrap();
             assert!(poe2.schema["properties"]["weapon_set"].is_object(), "PoE2 {name} missing weapon_set");
             let poe1 = defs(Game::Poe1).into_iter().find(|t| t.name == name).unwrap();
