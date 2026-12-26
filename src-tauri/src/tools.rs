@@ -787,6 +787,7 @@ setting for the whole tree. It applies to nodes allocated from then on, so set i
                     "slots": { "type": "array", "items": { "type": "string" }, "description": "Slot names to optimise (default: every equipped non-unique slot)" },
                     "item_level": prop("integer", "Item level for the mod pool (default: the character's level, at most 82)"),
                     "range": prop("number", "Roll within each tier, 0 to 1 (default 1)"),
+                    "weapon_set": prop("integer", "1/2/3 = score for that weapon set"),
                     "apply": prop("boolean", "Equip every proposal (default false)")
                 }),
                 &[],
@@ -1025,6 +1026,7 @@ setting for the whole tree. It applies to nodes allocated from then on, so set i
                     "preserve_utility": prop("boolean", "Keep utility supports (default true)"),
                     "keep_sustainable": prop("boolean", "Keep mana/life/spirit sustainable (default true)"),
                     "respect_attributes": prop("boolean", "Keep attributes met (default true)"),
+                    "weapon_set": prop("integer", "1/2/3 = score for that weapon set"),
                     "apply": prop("boolean", "Apply winning swaps (default false)")
                 }),
                 &[],
@@ -1317,6 +1319,9 @@ fn adapt_for_poe1(defs: &mut Vec<ToolDef>) {
             }
             "list_valid_supports" => props["imbued"] = prop("boolean", "List the supports that can be this group's imbued support (set_imbued_support) instead"),
             "optimise_skills" => {
+                if let Some(p) = props.as_object_mut() {
+                    p.remove("weapon_set");
+                }
                 props["support_types"] = json!({ "type": "string", "enum": ["ALL", "NORMAL", "EXCEPTIONAL"], "description": "Pool (default ALL)" });
                 props["keep_sustainable"] = prop("boolean", "Keep mana/life sustainable (default true)");
             }
@@ -1332,7 +1337,12 @@ fn adapt_for_poe1(defs: &mut Vec<ToolDef>) {
                 props["cluster_skill"] = prop("string", "Cluster jewel only: the enchant skill whose notables to list, by name or id (default: the first by name)");
                 d.description.push_str(" For a cluster jewel, `cluster` gives the enchant skills and the passive count range.");
             }
-            "optimise_gear" => d.description.push_str(" Flasks are left alone. Influence, sockets and Eldritch implicits also carry over from the item a proposal replaces, and `carried` lists the implicits too."),
+            "optimise_gear" => {
+                if let Some(p) = props.as_object_mut() {
+                    p.remove("weapon_set");
+                }
+                d.description.push_str(" Flasks are left alone. Influence, sockets and Eldritch implicits also carry over from the item a proposal replaces, and `carried` lists the implicits too.");
+            }
             "weighted_trade_link" => {
                 props["currency"]["description"] = json!("Trade currency ID, e.g. divine, chaos, exalted, or equivalent (chaos equivalent)");
                 props["realm"] = json!({ "type": "string", "enum": ["pc", "xbox", "sony"], "description": "Default: pc" });
@@ -1721,6 +1731,41 @@ fn weapon_set_arg(args: &JsonObject) -> Result<Option<i64>, ToolError> {
         return Err(ToolError::Invalid("weapon_set must be 0 (main tree), 1, 2, or 3".into()));
     }
     Ok(Some(ws))
+}
+
+fn weapon_set_slot_name(slot: &str, ws: i64) -> String {
+    match (slot, ws) {
+        ("Weapon 1", 2) => "Weapon 1 Swap".into(),
+        ("Weapon 2", 2) => "Weapon 2 Swap".into(),
+        ("Weapon 1", 3) => "Weapon 1 Set 3".into(),
+        ("Weapon 2", 3) => "Weapon 2 Set 3".into(),
+        _ => slot.into(),
+    }
+}
+
+fn spare_for_weapon_set(ctx: &ToolContext, ws: i64, name: &str) -> Result<(EngineHandle, Value), ToolError> {
+    if ctx.game() == Game::Poe1 {
+        return Err(ToolError::Invalid("weapon set passives are only supported in Path of Exile 2".into()));
+    }
+    let tree = ctx.call("get_tree_state", Value::Null)?;
+    let count = tree["weaponSetCount"].as_i64().unwrap_or(2);
+    if ws > count {
+        return Err(ToolError::Failed(format!("weapon set {ws} is not available (this build has {count} weapon sets)")));
+    }
+    let xml = ctx.call("save_build_xml", Value::Null)?["xml"]
+        .as_str()
+        .ok_or_else(|| ToolError::Failed("save_build_xml returned no xml".into()))?
+        .to_string();
+    let spare = ctx.pool().spare();
+    spare.wait_ready().map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
+    spare
+        .call("load_build_xml", json!({ "xml": xml, "name": name }))
+        .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
+    let switched = spare
+        .call("set_weapon_set_quiet", json!({ "set": ws }))
+        .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?
+        .result;
+    Ok((spare, switched))
 }
 
 fn weapon_set_add_row(mut row: Value, scored_row: &Value, path: &Value, ws: i64, max_points: f64) -> Option<Value> {
@@ -2218,22 +2263,9 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             // Score weapon-set scans on a spare engine so the main engine's active set,
             // main skill, unsaved flag, and node.power heatmap stay untouched.
             let (scored, scored_main) = if ws > 0 {
-                let xml = ctx.call("save_build_xml", Value::Null)?["xml"]
-                    .as_str()
-                    .ok_or_else(|| ToolError::Failed("save_build_xml returned no xml".into()))?
-                    .to_string();
-                let pool = ctx.pool();
-                let spare = pool.spare();
-                spare.wait_ready().map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
-                spare
-                    .call("load_build_xml", json!({ "xml": xml, "name": "tree_suggest" }))
-                    .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
-                let switched = spare
-                    .call("set_weapon_set_quiet", json!({ "set": ws }))
-                    .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?
-                    .result;
+                let (spare, switched) = spare_for_weapon_set(ctx, ws, "tree_suggest")?;
                 let scored = pob_engine::pool::power_scan_with_fallback(
-                    &spare, &pool, Some(&stat), Some(max_points), &|_, _| {}, &|_| {},
+                    &spare, &ctx.pool(), Some(&stat), Some(max_points), &|_, _| {}, &|_| {},
                 )
                 .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
                 (scored, switched.get("activeMainSocketGroup").cloned())
@@ -2590,16 +2622,31 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             json!({ "slot": arg_str(args, "slot"), "sort": arg_str(args, "sort"), "limit": arg_i64(args, "limit")? }),
         )?),
         "optimise_gear" => {
-            let slots: Vec<Value> = arg_list(args, "slots").into_iter().filter(|v| v.as_str().is_some()).collect();
-            let mut result = ctx.call(
-                "optimise_gear",
-                json!({
-                    "preset": arg_str(args, "aim"),
-                    "slots": slots,
-                    "itemLevel": arg_i64(args, "item_level")?,
-                    "range": args.get("range").and_then(Value::as_f64),
-                }),
-            )?;
+            let ws = weapon_set_arg(args)?.unwrap_or(0);
+            let mut slots: Vec<Value> = arg_list(args, "slots")
+                .into_iter()
+                .filter_map(|v| v.as_str().map(|s| json!(weapon_set_slot_name(s, ws))))
+                .collect();
+            if ws >= 2 && slots.is_empty() {
+                slots = vec![json!(weapon_set_slot_name("Weapon 1", ws)), json!(weapon_set_slot_name("Weapon 2", ws))];
+            }
+            let params = json!({
+                "preset": arg_str(args, "aim"),
+                "slots": slots,
+                "itemLevel": arg_i64(args, "item_level")?,
+                "range": args.get("range").and_then(Value::as_f64),
+            });
+            let mut result = if ws > 0 {
+                let (spare, _) = spare_for_weapon_set(ctx, ws, "optimise_gear")?;
+                let mut r = spare
+                    .call("optimise_gear", params)
+                    .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?
+                    .result;
+                r["weaponSet"] = json!(ws);
+                r
+            } else {
+                ctx.call("optimise_gear", params)?
+            };
             // The raw text is what equips a proposal; the model does not need
             // the modId bookkeeping on top of the mod lines.
             if let Some(list) = result.get_mut("proposals").and_then(Value::as_array_mut) {
@@ -2835,19 +2882,28 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             }),
         )?),
         "optimise_skills" => {
+            let ws = weapon_set_arg(args)?.unwrap_or(0);
             let groups = arg_i64(args, "group_index")?.map(|g| json!([g]));
-            let mut result = ctx.call(
-                "optimise_skills",
-                json!({
-                    "groups": groups,
-                    "metric": arg_str(args, "metric"),
-                    "supportTypes": arg_str(args, "support_types"),
-                    "preserveUtility": arg_bool(args, "preserve_utility").unwrap_or(true),
-                    "keepSustainable": arg_bool(args, "keep_sustainable").unwrap_or(true),
-                    "respectAttributes": arg_bool(args, "respect_attributes").unwrap_or(true),
-                    "topK": 4,
-                }),
-            )?;
+            let params = json!({
+                "groups": groups,
+                "metric": arg_str(args, "metric"),
+                "supportTypes": arg_str(args, "support_types"),
+                "preserveUtility": arg_bool(args, "preserve_utility").unwrap_or(true),
+                "keepSustainable": arg_bool(args, "keep_sustainable").unwrap_or(true),
+                "respectAttributes": arg_bool(args, "respect_attributes").unwrap_or(true),
+                "topK": 4,
+            });
+            let mut result = if ws > 0 {
+                let (spare, _) = spare_for_weapon_set(ctx, ws, "optimise_skills")?;
+                let mut r = spare
+                    .call("optimise_skills", params)
+                    .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?
+                    .result;
+                r["weaponSet"] = json!(ws);
+                r
+            } else {
+                ctx.call("optimise_skills", params)?
+            };
             if arg_bool(args, "apply") == Some(true) {
                 let swaps: Vec<Value> = result
                     .get("swaps")
@@ -2952,7 +3008,7 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::{defs, instructions, weapon_set_add_row, weapon_set_arg, weighted_trade_params, with_credit, POE1_TEXT};
+    use super::{defs, instructions, weapon_set_add_row, weapon_set_arg, weapon_set_slot_name, weighted_trade_params, with_credit, POE1_TEXT};
     use crate::game::Game;
     use serde_json::json;
 
@@ -2982,12 +3038,18 @@ mod tests {
 
     #[test]
     fn weapon_set_schema_and_validation_match_game() {
-        for name in ["alloc_node", "alloc_path", "node_path_cost", "path_plan", "tree_suggest"] {
+        for name in ["alloc_node", "alloc_path", "node_path_cost", "path_plan", "tree_suggest", "optimise_gear", "optimise_skills"] {
             let poe2 = defs(Game::Poe2).into_iter().find(|t| t.name == name).unwrap();
             assert!(poe2.schema["properties"]["weapon_set"].is_object(), "PoE2 {name} missing weapon_set");
             let poe1 = defs(Game::Poe1).into_iter().find(|t| t.name == name).unwrap();
             assert!(poe1.schema["properties"].get("weapon_set").is_none(), "PoE1 {name} should not expose weapon_set");
         }
+        assert_eq!(weapon_set_slot_name("Weapon 1", 1), "Weapon 1");
+        assert_eq!(weapon_set_slot_name("Weapon 1", 2), "Weapon 1 Swap");
+        assert_eq!(weapon_set_slot_name("Weapon 2", 2), "Weapon 2 Swap");
+        assert_eq!(weapon_set_slot_name("Weapon 1", 3), "Weapon 1 Set 3");
+        assert_eq!(weapon_set_slot_name("Weapon 2", 3), "Weapon 2 Set 3");
+        assert_eq!(weapon_set_slot_name("Helmet", 2), "Helmet");
         assert_eq!(weapon_set_arg(json!({}).as_object().unwrap()).ok().expect("missing weapon_set"), None);
         for ws in 0..=3 {
             assert_eq!(weapon_set_arg(json!({ "weapon_set": ws }).as_object().unwrap()).ok().expect("valid weapon_set"), Some(ws));

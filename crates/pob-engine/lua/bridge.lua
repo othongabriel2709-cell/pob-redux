@@ -17936,8 +17936,21 @@ function gearUtil.hasGiantsBlood()
 	return ok and flag == true
 end
 
+local function canonicalWeaponSlot(slotName)
+	if slotName == "Weapon 1 Swap" or slotName == "Weapon 1 Set 3" then return "Weapon 1" end
+	if slotName == "Weapon 2 Swap" or slotName == "Weapon 2 Set 3" then return "Weapon 2" end
+	return slotName
+end
+
+local function partnerWeapon1Slot(slotName)
+	if slotName == "Weapon 2 Swap" then return "Weapon 1 Swap" end
+	if slotName == "Weapon 2 Set 3" then return "Weapon 1 Set 3" end
+	return "Weapon 1"
+end
+
 -- Returns entry, itemType, reason; or nil, reason when the slot should stay empty.
 function gearUtil.pickBaseForSlot(slotName, level, o, defenceOverride, cfg)
+	local baseSlot = canonicalWeaponSlot(slotName)
 	local keys = cfg and cfg.keys or nil
 	local id = cfg and cfg.identity or nil
 	local dmg = id and id.damage or nil
@@ -17954,7 +17967,7 @@ function gearUtil.pickBaseForSlot(slotName, level, o, defenceOverride, cfg)
 		if not e then return nil, "no " .. listName .. " base at level " .. level end
 		return e, listName, string.format("best %s at level %d", listName, level)
 	end
-	if slotName == "Weapon 1" then
+	if baseSlot == "Weapon 1" then
 		if keys and keys.hollowPalm then return nil, "kept empty for Hollow Palm Technique" end
 		local allowed = gearUtil.mainSkillWeaponTypes()
 		local fallback = gearUtil.DEFAULT_WEAPON_TYPES
@@ -17989,9 +18002,9 @@ function gearUtil.pickBaseForSlot(slotName, level, o, defenceOverride, cfg)
 		end
 		return nil, "no weapon base for the main skill at level " .. level
 	end
-	if slotName == "Weapon 2" then
+	if baseSlot == "Weapon 2" then
 		if keys and keys.hollowPalm then return nil, "kept empty for Hollow Palm Technique" end
-		local w1 = build.itemsTab.slots["Weapon 1"]
+		local w1 = build.itemsTab.slots[partnerWeapon1Slot(slotName)]
 		local w1Item = w1 and w1.selItemId and w1.selItemId ~= 0 and build.itemsTab.items[w1.selItemId] or nil
 		local w1Type = w1Item and w1Item.base and w1Item.base.type or nil
 		if w1Type == "Bow" then
@@ -18042,7 +18055,7 @@ function gearUtil.optimiseSlot(slotName, cfg, w, base, itemLevel, range, title)
 	local slot = build.itemsTab.slots[slotName]
 	if not slot or not itemUtil.slotAvailable(slot) then return nil, "no such slot" end
 	local keys = cfg.keys or {}
-	if keys.hollowPalm and (slotName == "Weapon 1" or slotName == "Weapon 2") then
+	if keys.hollowPalm and (canonicalWeaponSlot(slotName) == "Weapon 1" or canonicalWeaponSlot(slotName) == "Weapon 2") then
 		return nil, "kept empty for Hollow Palm Technique"
 	end
 	if keys.smithMasterwork and slotName == "Body Armour" then
@@ -18437,7 +18450,8 @@ function gearUtil.runGearOpt(p)
 			local slot = build.itemsTab.slots[s]
 			if slot and itemUtil.slotAvailable(slot) then
 				local filled = slot.selItemId and slot.selItemId ~= 0
-				local blocked = (optKeys.hollowPalm and (s == "Weapon 1" or s == "Weapon 2")) or (optKeys.smithMasterwork and s == "Body Armour")
+				local canon = canonicalWeaponSlot(s)
+				local blocked = (optKeys.hollowPalm and (canon == "Weapon 1" or canon == "Weapon 2")) or (optKeys.smithMasterwork and s == "Body Armour")
 				if not blocked and (filled or s ~= "Weapon 2" or w2Wanted) then slots[#slots + 1] = s end
 			end
 		end
