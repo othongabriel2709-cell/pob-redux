@@ -838,6 +838,32 @@ setting for the whole tree. It applies to nodes allocated from then on, so set i
                 &[],
             ),
         ).slow(),
+        ro(
+            "suggest_rare_jewels",
+            "Design optimal rare jewels for allocated sockets from PoB's affix pool.",
+            obj(
+                json!({
+                    "aim": { "type": "string", "enum": ["balanced", "defence", "damage"], "description": "Default balanced" },
+                    "sockets": { "type": "array", "items": { "type": "string" }, "description": "Socket names to check" },
+                    "item_level": prop("integer", "Affix level cap"),
+                    "replace_uniques": prop("boolean", "Also score over unique jewels")
+                }),
+                &[],
+            ),
+        ).slow(),
+        rw(
+            "optimise_flasks",
+            "Design optimal magic flasks and charms from PoB's base and affix pools. Applies only when `apply` is true.",
+            obj(
+                json!({
+                    "aim": { "type": "string", "enum": ["balanced", "defence", "damage"], "description": "Default balanced" },
+                    "slots": { "type": "array", "items": { "type": "string" }, "description": "Flask or charm slots" },
+                    "replace_uniques": prop("boolean", "Also replace uniques"),
+                    "apply": prop("boolean", "Equip proposals (default false)")
+                }),
+                &[],
+            ),
+        ).slow(),
         rw(
             "set_gem_levels",
             "Lower every skill gem above the level the character's level allows to that level (tier ladder: level 40 allows level 10 gems, 58 allows 14, 90 allows 20). Imported planner builds carry max-level gems at every stage, which inflates attribute requirements and damage; call this after set_level on a levelling build. `changed` lists each gem moved.",
@@ -1329,6 +1355,10 @@ fn adapt_for_poe1(defs: &mut Vec<ToolDef>) {
             "list_affixes" => {
                 props["cluster_skill"] = prop("string", "Cluster jewel only: the enchant skill whose notables to list, by name or id (default: the first by name)");
                 d.description.push_str(" For a cluster jewel, `cluster` gives the enchant skills and the passive count range.");
+            }
+            "optimise_flasks" => {
+                d.description = "Design optimal magic flasks from PoB's base and affix pools. Applies only when `apply` is true.".into();
+                props["slots"]["description"] = json!("Flask slots (default: Flask 1..5)");
             }
             "optimise_gear" => d.description.push_str(" Flasks are left alone. Influence, sockets and Eldritch implicits also carry over from the item a proposal replaces, and `carried` lists the implicits too."),
             "weighted_trade_link" => {
@@ -2436,6 +2466,43 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             };
             read(result)
         }
+        "suggest_rare_jewels" => read(ctx.call(
+            "suggest_rare_jewels",
+            json!({
+                "preset": arg_str(args, "aim"),
+                "sockets": arg_list(args, "sockets"),
+                "itemLevel": arg_i64(args, "item_level")?,
+                "replaceUniques": arg_bool(args, "replace_uniques"),
+            }),
+        )?),
+        "optimise_flasks" => {
+            let mut result = ctx.call(
+                "optimise_flasks",
+                json!({
+                    "preset": arg_str(args, "aim"),
+                    "slots": arg_list(args, "slots"),
+                    "replaceUniques": arg_bool(args, "replace_uniques"),
+                }),
+            )?;
+            if arg_bool(args, "apply") == Some(true) {
+                let proposals: Vec<(String, String)> = result
+                    .get("proposals")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|p| Some((p.get("slot")?.as_str()?.to_string(), p.get("raw")?.as_str()?.to_string())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (slot, raw) in proposals {
+                    ctx.call("equip_item_raw", json!({ "text": raw, "slot": slot }))?;
+                }
+                result["applied"] = json!(true);
+                stats(result)
+            } else {
+                read(result)
+            }
+        }
         "suggest_cluster_jewels" => read(ctx.call("suggest_cluster_jewels", json!({ "preset": arg_str(args, "aim"), "limit": arg_i64(args, "limit")? }))?),
         "list_timeless_options" => {
             let jewel = arg_str(args, "jewel");
@@ -2905,7 +2972,7 @@ mod tests {
     #[test]
     fn poe1_registry_speaks_poe1() {
         let d = defs(Game::Poe1);
-        assert_eq!(d.len(), 113, "PoE1 tool count changed");
+        assert_eq!(d.len(), 115, "PoE1 tool count changed");
         for (name, _) in POE1_TEXT {
             assert!(d.iter().any(|t| t.name == *name), "POE1_TEXT names {name}, which is not a tool");
         }
@@ -2923,7 +2990,7 @@ mod tests {
     #[test]
     fn registry_is_stable_and_measured() {
         let d = defs(Game::Poe2);
-        assert_eq!(d.len(), 104, "tool count changed");
+        assert_eq!(d.len(), 106, "tool count changed");
 
         let mut names: Vec<&str> = d.iter().map(|t| t.name).collect();
         names.sort_unstable();
