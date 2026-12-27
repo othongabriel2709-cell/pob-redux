@@ -18452,7 +18452,7 @@ function gearUtil.runGearOpt(p)
 				local filled = slot.selItemId and slot.selItemId ~= 0
 				local canon = canonicalWeaponSlot(s)
 				local blocked = (optKeys.hollowPalm and (canon == "Weapon 1" or canon == "Weapon 2")) or (optKeys.smithMasterwork and s == "Body Armour")
-				if not blocked and (filled or s ~= "Weapon 2" or w2Wanted) then slots[#slots + 1] = s end
+				if not blocked and (filled or canon ~= "Weapon 2" or w2Wanted) then slots[#slots + 1] = s end
 			end
 		end
 	end

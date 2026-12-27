@@ -787,7 +787,7 @@ setting for the whole tree. It applies to nodes allocated from then on, so set i
                     "slots": { "type": "array", "items": { "type": "string" }, "description": "Slot names to optimise (default: every equipped non-unique slot)" },
                     "item_level": prop("integer", "Item level for the mod pool (default: the character's level, at most 82)"),
                     "range": prop("number", "Roll within each tier, 0 to 1 (default 1)"),
-                    "weapon_set": prop("integer", "1/2/3 = score for that weapon set"),
+                    "weapon_set": prop("integer", "1/2/3 = score for that weapon set (defaults to that set's Weapon 1/2 slots when slots is omitted)"),
                     "apply": prop("boolean", "Equip every proposal (default false)")
                 }),
                 &[],
@@ -1026,7 +1026,7 @@ setting for the whole tree. It applies to nodes allocated from then on, so set i
                     "preserve_utility": prop("boolean", "Keep utility supports (default true)"),
                     "keep_sustainable": prop("boolean", "Keep mana/life/spirit sustainable (default true)"),
                     "respect_attributes": prop("boolean", "Keep attributes met (default true)"),
-                    "weapon_set": prop("integer", "1/2/3 = score for that weapon set"),
+                    "weapon_set": prop("integer", "1/2/3 = score using that weapon set's weapons/passives; apply writes swaps to the socket group"),
                     "apply": prop("boolean", "Apply winning swaps (default false)")
                 }),
                 &[],
@@ -2627,7 +2627,7 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                 .into_iter()
                 .filter_map(|v| v.as_str().map(|s| json!(weapon_set_slot_name(s, ws))))
                 .collect();
-            if ws >= 2 && slots.is_empty() {
+            if ws >= 1 && slots.is_empty() {
                 slots = vec![json!(weapon_set_slot_name("Weapon 1", ws)), json!(weapon_set_slot_name("Weapon 2", ws))];
             }
             let params = json!({

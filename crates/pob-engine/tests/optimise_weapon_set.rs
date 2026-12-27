@@ -34,5 +34,19 @@ fn optimise_gear_supports_weapon_swap_slots_in_poe2() {
         props.iter().any(|p| p["slot"] == "Weapon 1 Swap"),
         "expected Weapon 1 Swap proposal: {res}"
     );
+
+    // Equip the proposed weapon on Swap and verify optimise_skills runs cleanly under weapon set 2.
+    let w1_raw = props.iter().find(|p| p["slot"] == "Weapon 1 Swap").unwrap()["raw"].as_str().unwrap();
+    call(&engine, "equip_item_raw", json!({ "slot": "Weapon 1 Swap", "text": w1_raw }));
+    let sk = call(&engine, "optimise_skills", json!({ "groups": [idx], "topK": 2 }));
+    assert!(sk.get("groups").is_some() || sk.get("swaps").is_some(), "unexpected optimise_skills result: {sk}");
+    let _ = std::fs::remove_dir_all(user_dir);
+}
+
+#[test]
+fn weapon_set_optimisation_rejects_poe1() {
+    let Some((engine, user_dir)) = boot("pob1") else { return };
+    call(&engine, "new_build", json!({ "name": "PoE1 ws opt" }));
+    assert!(engine.call("set_weapon_set_quiet", &json!({ "set": 2 })).is_err());
     let _ = std::fs::remove_dir_all(user_dir);
 }
