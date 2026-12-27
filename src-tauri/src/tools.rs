@@ -840,12 +840,12 @@ setting for the whole tree. It applies to nodes allocated from then on, so set i
         ).slow(),
         ro(
             "suggest_anoint",
-            "Rank unallocated anointable notables by PoB calculation with recipe, score, and stat delta.",
+            "Rank unallocated anointable notables by PoB calculation without changing gear or the tree. Returns each pick's `recipe`, `score`, `delta`, and the amulet's `currentAnoint`.",
             obj(
                 json!({
                     "aim": { "type": "string", "enum": ["balanced", "defence", "damage"], "description": "Default balanced" },
-                    "stat": prop("string", "Optional PoB stat key to rank by (e.g. CombinedDPS, TotalEHP, Life)"),
-                    "limit": prop("integer", "Max results (default 15)")
+                    "stat": prop("string", "Optional PoB stat key to rank by highest gain (e.g. CombinedDPS, TotalEHP, Life, MinionDPS)"),
+                    "limit": prop("integer", "Max results, 1 to 50 (default 15)")
                 }),
                 &[],
             ),
