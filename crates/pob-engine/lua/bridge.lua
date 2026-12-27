@@ -19892,8 +19892,8 @@ function gearUtil.craftBestAffixes(item, itemLevel, range, w, cfg, base, baseSco
 		for i = 1, limits[t] do item[t][i] = { modId = "None" } end
 	end
 	local used, chosen, tags = {}, { prefixes = {}, suffixes = {} }, {}
-	local bestScore = gearUtil.optScore(evalItem(item), base, w, cfg) - baseScore
 	local bestOut = evalItem(item)
+	local bestScore = gearUtil.optScore(bestOut, base, w, cfg) - baseScore
 	local steps = limits.prefixes + limits.suffixes
 	for _ = 1, steps do
 		local best, bestType, bestOutStep
@@ -19928,29 +19928,33 @@ function gearUtil.craftBestAffixes(item, itemLevel, range, w, cfg, base, baseSco
 	return bestScore, bestOut
 end
 
-function gearUtil.itemBaseScoreCfg(preset)
+function gearUtil.itemBaseScoreCfg(preset, baseOut)
+	local resolved = type(preset) == "string" and preset ~= "" and preset or "balanced"
+	local w = gearUtil.OPT_PRESETS[resolved]
+	if not w then
+		error("unknown aim " .. tostring(resolved) .. "; use balanced, defence, or damage", 0)
+	end
 	local keys = keystone.profile()
-	local w = gearUtil.OPT_PRESETS[preset or "balanced"] or gearUtil.OPT_PRESETS.balanced
 	local cfg = {
 		dpsStat = "CombinedDPS",
 		resist = 75,
 		chaos = 0,
-		moveSpeed = 0,
-		maxEhpDrop = 100,
+		moveSpeed = math.max(1.0, baseOut and tonumber(baseOut.MovementSpeedMod) or 1.0),
 		keepAttributes = true,
 		keepSpirit = IS_POE2,
 		keys = keys,
 		identity = identityUtil.read(keys),
 	}
-	return w, cfg, keys
+	return w, cfg, keys, resolved
 end
 
 M.suggest_rare_jewels = function(p)
 	ensureBuild()
 	p = p or {}
 	local t0 = GetTime()
-	local preset = type(p.preset) == "string" and p.preset or "balanced"
-	local w, cfg = gearUtil.itemBaseScoreCfg(preset)
+	local calcFunc = build.calcsTab:GetMiscCalculator()
+	local before = gearUtil.optHeadline(withoutFullDPS(calcFunc, {}, false))
+	local w, cfg, _, preset = gearUtil.itemBaseScoreCfg(p.preset, before)
 	local itemLevel = tonumber(p.itemLevel) or math.min(IS_POE2 and 82 or 86, build.characterLevel or 86)
 	local range = tonumber(p.range)
 	if range == nil then range = 1 end
@@ -19958,8 +19962,6 @@ M.suggest_rare_jewels = function(p)
 	local allSockets = jewelUtil.activeJewelSockets()
 	local sockets = jewelUtil.resolveJewelSockets(allSockets, p.sockets)
 	local bases = IS_POE2 and { "Ruby", "Emerald", "Sapphire" } or { "Crimson Jewel", "Viridian Jewel", "Cobalt Jewel" }
-	local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
-	local before = gearUtil.optHeadline(calcBase or build.calcsTab.mainOutput or {})
 	local baseScore = gearUtil.optScore(before, before, w, cfg)
 	local proposals, skipped = array({}), array({})
 	for _, sk in ipairs(sockets) do
@@ -20036,8 +20038,7 @@ M.optimise_flasks = function(p)
 	ensureBuild()
 	p = p or {}
 	local t0 = GetTime()
-	local preset = type(p.preset) == "string" and p.preset or "balanced"
-	local w, cfg, keys = gearUtil.itemBaseScoreCfg(preset)
+	local w, cfg, keys, preset = gearUtil.itemBaseScoreCfg(p.preset, build.calcsTab.mainOutput or {})
 	local level = tonumber(p.level) or build.characterLevel or 1
 	local itemLevel = tonumber(p.itemLevel) or math.min(IS_POE2 and 82 or 86, level)
 	local range = tonumber(p.range)
@@ -20116,11 +20117,12 @@ M.optimise_flasks = function(p)
 					end
 					local stepBefore = gearUtil.optHeadline(build.calcsTab.mainOutput or {})
 					local baseScore = gearUtil.optScore(stepBefore, stepBefore, w, cfg)
-					local bestProp, bestItem, bestSc = nil, nil, baseScore
+					local bestProp, bestItem, bestSc = nil, nil, current and 0 or -math.huge
 					local savedId, savedAct = slot.selItemId or 0, slot.active == true
 					for _, entry in ipairs(candidates) do
 						local item = itemUtil.makeCraftedItem(entry, "MAGIC", "Optimized " .. slotName, range)
 						build.itemsTab:AddItem(item, true)
+						added[#added + 1] = item
 						slot:SetSelItemId(item.id)
 						gearUtil.setSlotActiveState(slot, true)
 						build.itemsTab:PopulateSlots()
@@ -20131,11 +20133,17 @@ M.optimise_flasks = function(p)
 							return withoutFullDPS(calcFunc, { repSlotName = slotName, repItem = it }, false)
 						end)
 						local totalSc = sc + (isCharm and 0 or 0.0001)
-						if out and (not bestProp or totalSc > bestSc + 1e-9) then
+						local improves
+						if current then
+							improves = sc > 1e-6 and totalSc > bestSc + 1e-9
+						else
+							improves = not bestProp or totalSc > bestSc + 1e-9
+						end
+						if out and improves then
 							local lines = array({})
 							if entry.base and entry.base.implicit then lines[#lines + 1] = entry.base.implicit end
 							for _, m in ipairs(item.explicitModLines or {}) do lines[#lines + 1] = m.line end
-							if bestItem then build.itemsTab:DeleteItem(bestItem, true) end
+							if bestItem and build.itemsTab.items[bestItem.id] == bestItem then build.itemsTab:DeleteItem(bestItem, true) end
 							bestItem = item
 							bestSc = totalSc
 							bestProp = {
@@ -20149,7 +20157,7 @@ M.optimise_flasks = function(p)
 								delta = gearUtil.optDelta(stepBefore, gearUtil.optHeadline(out)),
 							}
 						else
-							build.itemsTab:DeleteItem(item, true)
+							if build.itemsTab.items[item.id] == item then build.itemsTab:DeleteItem(item, true) end
 						end
 					end
 					if bestProp and bestItem then
@@ -20157,7 +20165,6 @@ M.optimise_flasks = function(p)
 						gearUtil.setSlotActiveState(slot, true)
 						build.itemsTab:PopulateSlots()
 						refresh()
-						added[#added + 1] = bestItem
 						usedBases[bestProp.base] = true
 						proposals[#proposals + 1] = bestProp
 					else
@@ -20165,7 +20172,10 @@ M.optimise_flasks = function(p)
 						gearUtil.setSlotActiveState(slot, savedAct)
 						build.itemsTab:PopulateSlots()
 						refresh()
-						skipped[#skipped + 1] = { slot = slotName, reason = "no suitable base at level " .. level }
+						skipped[#skipped + 1] = {
+							slot = slotName,
+							reason = #candidates == 0 and ("no suitable base at level " .. level) or "no flask improved the build",
+						}
 					end
 				end
 			end
@@ -20178,7 +20188,9 @@ M.optimise_flasks = function(p)
 			gearUtil.setSlotActiveState(slot, origActive[name])
 		end
 	end
-	for _, item in ipairs(added) do build.itemsTab:DeleteItem(item, true) end
+	for _, item in ipairs(added) do
+		if build.itemsTab.items[item.id] == item then build.itemsTab:DeleteItem(item, true) end
+	end
 	build.itemsTab:PopulateSlots()
 	refresh()
 	itemUtil.holdCharms(false)

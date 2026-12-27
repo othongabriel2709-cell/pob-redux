@@ -2496,6 +2496,7 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                     .unwrap_or_default();
                 for (slot, raw) in proposals {
                     ctx.call("equip_item_raw", json!({ "text": raw, "slot": slot }))?;
+                    ctx.call("set_slot_active", json!({ "slot": slot, "active": true }))?;
                 }
                 result["applied"] = json!(true);
                 stats(result)

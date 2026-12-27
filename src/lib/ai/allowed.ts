@@ -49,6 +49,8 @@ export const ALLOWED = new Set([
   // "which jewel", where equipping them one by one would take a dozen.
   "suggest_unique_jewels",
   "suggest_cluster_jewels",
+  "suggest_rare_jewels",
+  "optimise_flasks",
   "list_timeless_options",
   "search_timeless_seeds",
   "get_mercenary",
