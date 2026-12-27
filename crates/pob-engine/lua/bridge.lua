@@ -19933,7 +19933,6 @@ M.suggest_anoint = function(p)
 			readStat = function(o) return tonumber(o[real]) or 0 end
 		end
 	end
-	local useFullDPS = wantFullDPS
 	local before = gearUtil.optHeadline(baseOut)
 	local baseScore = statName and 0 or gearUtil.optScore(before, before, w, cfg)
 	local baseStatVal = statName and readStat(baseOut) or nil
@@ -19944,7 +19943,7 @@ M.suggest_anoint = function(p)
 			and not spec.allocNodes[id] and not granted[id] and not nodeUtil.variantHidden(spec, specNode)
 		then
 			local ok, out = pcall(function()
-				if useFullDPS then return calcFunc({ addNodes = { [specNode] = true } }, true) end
+				if wantFullDPS then return calcFunc({ addNodes = { [specNode] = true } }, true) end
 				return withoutFullDPS(calcFunc, { addNodes = { [specNode] = true } }, false)
 			end)
 			if ok and out then
