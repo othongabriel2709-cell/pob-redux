@@ -49,7 +49,7 @@ for a route — it takes an objective (defence, damage, speed, attributes, or a 
 point budget, so \"path to X optimising for defence\" is one call — and alloc_path to take it. Most of this \
 tree is attribute nodes, so call set_attribute_choice (1 Str, 2 Dex, 3 Int) before pathing when the user \
 says which they want. Change the build with alloc_node / dealloc_node / select_class / set_level (in PoE2, alloc_node, \
-alloc_path and node_path_cost take `weapon_set`: 0 main tree, 1/2/3 weapon set passives; keystones and jewel sockets stay on the main tree), \
+alloc_path, path_plan and node_path_cost take `weapon_set`: 0 main tree, 1/2/3 weapon set passives; keystones, jewel sockets and campaign rewards stay on the main tree), \
 equip_item_raw / unequip_item / set_flask_active, add_gem / set_gem / remove_gem / set_main_skill, set_config, and set_notes. For better \
 supports on an active skill, optimise_skills searches multi-pass swaps within attribute and resource budgets while preserving utility/clear supports by default. For better \
 gear, optimise_gear searches the real mod pool for every slot and scores each candidate with PoB, keeping \
@@ -127,7 +127,7 @@ const ASSISTANT_BASE_POE2: &str = "You drive the build open in PoB Redux (Path o
 Every number comes from Path of Building's calculation engine, and changes appear in the app immediately. \
 Use path_plan (objective: defence, damage, speed, attributes, or a stat substring; max_extra budget) and alloc_path to route to notables; \
 call set_attribute_choice (1 Str, 2 Dex, 3 Int) before pathing when the user wants a specific travel attribute. \
-Pass `weapon_set` (0 main tree, 1/2/3 weapon set passives) to alloc_node, alloc_path or node_path_cost. \
+Pass `weapon_set` (0 main tree, 1/2/3 weapon set passives) to alloc_node, alloc_path, path_plan or node_path_cost. \
 For shopping with weighted_trade_link, ask for league and per-slot price cap with currency if unclear, and return one search per item. \
 Manage alternate trees, gear sets, skill sets and whole loadouts with the _spec, _item_set, _skill_set and _loadout tools.";
 
@@ -637,7 +637,7 @@ fn defs_poe2() -> Vec<ToolDef> {
 `objective` is \"short\" (fewest points, the default), \"defence\", \"damage\", \"speed\", \"attributes\", or any stat \
 substring such as \"mana\". `max_extra` permits that many points beyond the shortest route when they buy more of the \
 objective — 3 to 5 is usually where a route starts picking up real nodes. Changes nothing; pass the returned node ids \
-to alloc_path. Set the attribute choice first if the route crosses attribute nodes, which in this tree it usually does.",
+to alloc_path. Pass `weapon_set` (0 main tree, 1/2/3 weapon set passives) to avoid crossing another weapon set or unallocated keystones, jewel sockets, and campaign rewards. Set the attribute choice first if the route crosses attribute nodes, which in this tree it usually does.",
             obj(
                 json!({
                     "node_id": node_id(),

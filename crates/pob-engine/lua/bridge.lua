@@ -4263,12 +4263,16 @@ M.path_plan = function(p)
 	local objective = p.objective and tostring(p.objective) or "short"
 	local maxExtra = math.max(0, math.min(tonumber(p.max_extra) or 0, 12))
 
+	local wrong = wrongWeaponSetAlloc(node, mode)
+	if wrong then error(wrong, 0) end
 	if node.alloc then
-		return { id = node.id, name = opt(node.dn or node.name), already_allocated = true,
+		local out = { id = node.id, name = opt(node.dn or node.name), already_allocated = true,
 			path = array({}), points = 0, shortest = 0, extra = 0, score = 0, attribute_nodes = 0 }
+		if mode > 0 then out.weaponSet = mode end
+		return out
 	end
 
-	local blocked = mode > 0 and weaponSetBlock(node, mode) or nil
+	local blocked = weaponSetBlock(node, mode)
 	if not blocked and mode > 0 and node.isCampaignReward then
 		blocked = "Campaign reward nodes stay on the main tree"
 	end
@@ -4285,20 +4289,21 @@ M.path_plan = function(p)
 			granted_by = "an anointment or other item that allocates it",
 			path = array({}), points = 0, shortest = 0, extra = 0, score = 0, attribute_nodes = 0 }
 	end
-	if not node.path then error("node " .. node.id .. " cannot be reached from the current tree", 0) end
-
-	local shortest = #node.path
+	local shortest
 	if mode > 0 then
 		local wsPath, _, pathErr = nodeUtil.weaponSetPath(node, mode)
 		if pathErr then error(pathErr, 0) end
 		shortest = #wsPath
+	else
+		if not node.path then error("node " .. node.id .. " cannot be reached from the current tree", 0) end
+		shortest = #node.path
 	end
 	local budget = shortest + maxExtra
 
 	-- best[len] maps node id -> { score, prev }. Length 0 is the allocated tree.
 	local best = { [0] = {} }
 	for id, n in pairs(spec.allocNodes) do
-		if mode == 0 or (n.allocMode or 0) == 0 or n.allocMode == mode then
+		if mode == 0 or spec:CanPathThroughAllocMode(mode, n) then
 			best[0][id] = { score = 0, prev = nil }
 		end
 	end
@@ -4308,8 +4313,13 @@ M.path_plan = function(p)
 		for id, entry in pairs(best[len - 1]) do
 			local cur = spec.nodes[id]
 			for _, other in ipairs(cur and cur.linked or {}) do
-				-- Ascendancy, class-start, and (for weapon sets) unallocated keystones/sockets are not walkable filler.
-				local blockedStep = mode > 0 and (other.type == "Keystone" or other.type == "Socket" or other.containJewelSocket)
+				-- Ascendancy, class-start, and (for weapon sets) unallocated keystones, jewel sockets, and campaign rewards are not walkable filler.
+				local blockedStep = mode > 0 and (
+					other.type == "Keystone"
+					or other.type == "Socket"
+					or other.containJewelSocket
+					or other.isCampaignReward
+				)
 				if not other.alloc and other.id and not other.isAscendancyStart and other.type ~= "ClassStart" and not blockedStep then
 					local score = entry.score + nodeValue(other, objective)
 					local prevBest = best[len][other.id]
