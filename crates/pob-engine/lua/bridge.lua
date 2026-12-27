@@ -4396,7 +4396,7 @@ M.search_tree = function(p)
 		if include and query and query ~= "" then
 			if idQuery and id == idQuery then
 				include = true
-			elseif query:match("^#") or query:match("^id:") then
+			elseif idQuery and (query:match("^#") or query:match("^id:")) then
 				include = false
 			else
 				local hay = (node.dn or node.name or ""):lower()

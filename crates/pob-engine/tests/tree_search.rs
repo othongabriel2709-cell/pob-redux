@@ -24,7 +24,17 @@ fn search_tree_finds_node_by_id_in_both_games() {
         let Some((engine, user_dir)) = boot(game) else { continue };
         call(&engine, "new_build", json!({ "name": "Search by ID" }));
         let sample = engine
-            .eval(r#"for id, n in pairs(launch.main.modes.BUILD.spec.nodes) do if n.type == "Notable" and n.dn then return id end end"#)
+            .eval(
+                r#"local spec = launch.main.modes.BUILD.spec
+                local ids = {}
+                for id in pairs(spec.nodes) do ids[#ids + 1] = id end
+                table.sort(ids)
+                for _, id in ipairs(ids) do
+                    local n = spec.nodes[id]
+                    if n.type == "Notable" and n.dn then return id end
+                end
+                error("no notable found")"#,
+            )
             .unwrap()
             .as_i64()
             .unwrap();

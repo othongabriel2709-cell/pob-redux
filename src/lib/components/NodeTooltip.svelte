@@ -156,7 +156,7 @@
     {@render foot?.()}
     {#if node.id > 0}
       {#if interactive}
-        <button class="tip-id dim" title={m.tree_copy_id()} onclick={copyNodeId}>{idCopied ? m.tree_id_copied() : `#${node.id}`}</button>
+        <button type="button" class="tip-id dim" title={m.tree_copy_id()} onclick={copyNodeId}>{idCopied ? m.tree_id_copied() : `#${node.id}`}</button>
       {:else}
         <span class="dim">#{node.id}</span>
       {/if}
