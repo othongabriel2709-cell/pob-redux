@@ -631,7 +631,7 @@ fn defs_poe2() -> Vec<ToolDef> {
         ro("list_power_stats", "Every stat tree_suggest can score.", none()),
         ro(
             "suggest_weapon_swap",
-            "Inspect allocated main-tree passives (read-only) to find pairs of nodes favouring Set 1 (main skill) vs Set 2 (a secondary curse, mark, warcry, totem, or active skill — up to 4 candidates checked automatically). Moving `k` nodes to Set 1 and `k` to Set 2 frees `k` passive points at zero cost. Never moves keystones, jewel sockets, campaign rewards, or ascendancy nodes; protects defence/attribute nodes by default (`keep_defences: true`). Returns ordered `steps` to apply with `dealloc_node`/`alloc_node` if approved. Changes nothing.",
+            "Read-only PoE2 weapon-set advisor comparing Set 1 (main skill), Set 2 (up to 4 secondary candidates), and Both across allocated and 1-step reachable nodes. Returns `freeSlots` (lagging-set slots worth 0 cost or 1 freed point now), symmetric `moveToSet1`/`moveToSet2` `steps` freeing points now, single-sided `prepareMoves` for future point gains, `nodeComparison` (`recommended`: set1/set2/both), and `blockedByDefences`/`blockedByTradeoff` samples. Protects defence/attribute nodes by default (`keep_defences: true`). Changes nothing.",
             obj(
                 json!({
                     "set2_group": prop("integer", "Optional socket group index for Set 2 (auto-detected if omitted)"),
