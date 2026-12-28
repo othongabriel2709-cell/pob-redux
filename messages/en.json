@@ -2304,6 +2304,8 @@
   "tree_history_stat_cold": "Cold",
   "tree_history_stat_light": "Light",
   "tree_history_stat_chaos": "Chaos",
+  "tree_copy_id": "Copy node ID",
+  "tree_id_copied": "Copied",
   "tree_import_link": "Import link",
   "tree_import_link_title": "Import a pathofexile.com tree link",
   "tree_export_link": "Export link",

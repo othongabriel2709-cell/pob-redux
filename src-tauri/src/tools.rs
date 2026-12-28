@@ -603,7 +603,7 @@ fn defs_poe2() -> Vec<ToolDef> {
         ),
         ro(
             "search_tree",
-            "Search the passive tree of the open build by name or stat text, with optional type and ascendancy filters.",
+            "Search the passive tree of the open build by name, stat text, or node id (`4321`, `#4321`, `id:4321`), with optional type and ascendancy filters.",
             obj(
                 json!({
                     "query": prop("string", "Case-insensitive substring matched against node names and stats"),

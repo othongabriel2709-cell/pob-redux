@@ -1888,6 +1888,8 @@
   "tree_history_stat_cold": "Gelo",
   "tree_history_stat_light": "Raio",
   "tree_history_stat_chaos": "Caos",
+  "tree_copy_id": "Copiar ID do nó",
+  "tree_id_copied": "Copiado",
   "tree_import_link": "Importar link",
   "tree_import_link_title": "Importar um link de árvore do pathofexile.com",
   "tree_export_link": "Exportar link",
