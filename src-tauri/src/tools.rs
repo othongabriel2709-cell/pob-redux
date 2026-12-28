@@ -49,7 +49,7 @@ for a route — it takes an objective (defence, damage, speed, attributes, or a 
 point budget, so \"path to X optimising for defence\" is one call — and alloc_path to take it. Most of this \
 tree is attribute nodes, so call set_attribute_choice (1 Str, 2 Dex, 3 Int) before pathing when the user \
 says which they want. Change the build with alloc_node / dealloc_node / select_class / set_level (in PoE2, alloc_node, \
-alloc_path and node_path_cost take `weapon_set`: 0 main tree, 1/2/3 weapon set passives; keystones and jewel sockets stay on the main tree), \
+alloc_path and node_path_cost take `weapon_set`: 0 main tree, 1/2/3 weapon set passives; keystones and jewel sockets stay on the main tree; suggest_weapon_swap finds main-tree pairs to split across Set 1 and Set 2 to free points), \
 equip_item_raw / unequip_item / set_flask_active, add_gem / set_gem / remove_gem / set_main_skill, set_config, and set_notes. For better \
 supports on an active skill, optimise_skills searches multi-pass swaps within attribute and resource budgets while preserving utility/clear supports by default. For better \
 gear, optimise_gear searches the real mod pool for every slot and scores each candidate with PoB, keeping \
@@ -127,7 +127,7 @@ const ASSISTANT_BASE_POE2: &str = "You drive the build open in PoB Redux (Path o
 Every number comes from Path of Building's calculation engine, and changes appear in the app immediately. \
 Use path_plan (objective: defence, damage, speed, attributes, or a stat substring; max_extra budget) and alloc_path to route to notables; \
 call set_attribute_choice (1 Str, 2 Dex, 3 Int) before pathing when the user wants a specific travel attribute. \
-Pass `weapon_set` (0 main tree, 1/2/3 weapon set passives) to alloc_node, alloc_path or node_path_cost. \
+Pass `weapon_set` (0 main tree, 1/2/3 weapon set passives) to alloc_node, alloc_path or node_path_cost; call suggest_weapon_swap when evaluating builds with unused weapon set points. \
 For shopping with weighted_trade_link, ask for league and per-slot price cap with currency if unclear, and return one search per item. \
 Manage alternate trees, gear sets, skill sets and whole loadouts with the _spec, _item_set, _skill_set and _loadout tools.";
 
@@ -629,6 +629,19 @@ fn defs_poe2() -> Vec<ToolDef> {
             ),
         ).slow(),
         ro("list_power_stats", "Every stat tree_suggest can score.", none()),
+        ro(
+            "suggest_weapon_swap",
+            "Inspect allocated main-tree passives (read-only) to find pairs of nodes favouring Set 1 (main skill) vs Set 2 (a secondary curse, mark, warcry, totem, or active skill — up to 4 candidates checked automatically). Moving `k` nodes to Set 1 and `k` to Set 2 frees `k` passive points at zero cost. Never moves keystones, jewel sockets, campaign rewards, or ascendancy nodes; protects defence/attribute nodes by default (`keep_defences: true`). Returns ordered `steps` to apply with `dealloc_node`/`alloc_node` if approved. Changes nothing.",
+            obj(
+                json!({
+                    "set2_group": prop("integer", "Optional socket group index for Set 2 (auto-detected if omitted)"),
+                    "keep_defences": prop("boolean", "Keep nodes affecting Life/ES/EHP/resists/attributes on the main tree (default true)"),
+                    "allow_tradeoff": prop("boolean", "Allow nodes that favour one set far more than the other, reporting otherSetLoss (default false)"),
+                    "limit": prop("integer", "Max nodes to suggest per set, 1 to 24 (default 12)")
+                }),
+                &[],
+            ),
+        ).slow(),
         ro("node_info", "Name, type, stats, mods, allocation state, and path cost of one node. A node with options (the 1.0 multiple-choice ascendancy nodes such as Lessons in War or Threads of Chaos) lists them in `options`, each with the `effect` id and `name` that alloc_node's `option` takes, and the chosen one in `optionSelected`.", obj(json!({ "node_id": node_id() }), &["node_id"])),
         ro("node_path_cost", "How many points allocating a node would cost from the current tree, and the path PoB would take. `weaponSetPassivesMoved` counts weapon set passives on a main tree path that would move into the main tree; they are in the path and the cost. Does not allocate.", obj(json!({ "node_id": node_id(), "weapon_set": prop("integer", "0 = main tree (default), 1/2/3 = weapon set") }), &["node_id"])),
         ro(
@@ -1091,8 +1104,8 @@ const POE1_TEXT: &[(&str, &str)] = &[
 ];
 
 fn adapt_for_poe1(defs: &mut Vec<ToolDef>) {
-    // No attribute nodes in the PoE1 tree.
-    defs.retain(|d| d.name != "set_attribute_choice");
+    // No attribute nodes or weapon set passives in the PoE1 tree.
+    defs.retain(|d| d.name != "set_attribute_choice" && d.name != "suggest_weapon_swap");
     defs.push(ToolDef {
         name: "suggest_cluster_jewels",
         description: "Suggest cluster jewels for the empty cluster jewel sockets the tree can reach. For each size it tries the enchants whose notables score best: the jewel is socketed, its notables allocated and PoB scores the build, which is then put back. Each suggestion carries `base`, `enchant` (and `alsoEnchants` that score the same), `notables`, `socket`, `points` (including the path to a socket not yet allocated), `delta`, `score`, `perPoint` and `raw` item text. Ranked by gain per point. Nothing is changed; apply one with apply_cluster_jewel. Takes a few seconds.".into(),
@@ -2325,6 +2338,20 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             }
             stats(tree_summary(ctx.call("dealloc_node", json!({ "id": id }))?))
         }
+        "suggest_weapon_swap" => {
+            if ctx.game() == Game::Poe1 {
+                return Err(ToolError::Invalid("weapon set passives are only supported in Path of Exile 2".into()));
+            }
+            read(ctx.call(
+                "suggest_weapon_swap",
+                json!({
+                    "set2Group": arg_i64(args, "set2_group")?,
+                    "keepDefences": arg_bool(args, "keep_defences"),
+                    "allowTradeoff": arg_bool(args, "allow_tradeoff"),
+                    "limit": arg_i64(args, "limit")?,
+                }),
+            )?)
+        }
         "tree_undo" => {
             let state = ctx.call("tree_undo", Value::Null)?;
             stats(tree_summary(state))
@@ -2923,7 +2950,7 @@ mod tests {
     #[test]
     fn registry_is_stable_and_measured() {
         let d = defs(Game::Poe2);
-        assert_eq!(d.len(), 104, "tool count changed");
+        assert_eq!(d.len(), 105, "tool count changed");
 
         let mut names: Vec<&str> = d.iter().map(|t| t.name).collect();
         names.sort_unstable();
