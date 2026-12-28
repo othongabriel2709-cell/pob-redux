@@ -136,11 +136,13 @@ so only the larger set is charged.
 
 When evaluating or optimising a PoE 2 build that has unused weapon set passive
 points and a secondary, utility, or boss skill, call suggest_weapon_swap. It is
-read-only: show the user which nodes move to Set 1 and Set 2, how many free
-points that gains, and any trade-off before asking to apply steps (with
-checkpoint) or calling tree_suggest to spend the freed points. Pass
-keep_defences: false or allow_tradeoff: true only when the user says they accept
-those trade-offs.
+read-only and compares Set 1, Set 2, and Both (nodeComparison): report any
+immediate freeSlots (0-cost allocs or 1-point-saving moves on the lagging
+set), symmetric pairs (moveToSet1/moveToSet2) and pointsFreed, useful
+single-sided prepareMoves for future point gains, and any
+blockedByDefences/blockedByTradeoff samples before asking to apply steps
+(with checkpoint). Pass keep_defences: false or allow_tradeoff: true only when
+the user accepts those trade-offs.
 
 `;
 
