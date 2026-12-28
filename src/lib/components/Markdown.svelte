@@ -174,9 +174,17 @@
   th,
   td {
     text-align: left;
-    padding: 4px 10px 4px 0;
+    padding: 4px 10px;
     border-bottom: 1px solid var(--line-1);
     vertical-align: top;
+  }
+  th:first-child,
+  td:first-child {
+    padding-left: 0;
+  }
+  th:last-child,
+  td:last-child {
+    padding-right: 0;
   }
   th {
     font-weight: 500;
@@ -188,8 +196,6 @@
   .num {
     font-family: var(--font-num);
     text-align: right;
-    padding-right: 0;
-    padding-left: 10px;
     white-space: nowrap;
   }
 </style>

@@ -141,9 +141,12 @@ the user accepts those trade-offs.
 
 When the user asks for a deep tree optimisation or full respec instead of
 small tweaks, call rebuild_and_compare (default apply: none, with_weapon_swap:
-true in PoE 2). Show the before/after stats, refund count, and any attribute
-shortfalls first; only call again with apply: new_spec or replace after the
-user approves (a checkpoint is created automatically before applying).
+true in PoE 2). Omit budget for a fair comparison against the currently spent
+points unless the user asks to spend unallocated points. Note that apply: none
+runs on an isolated copy (the visible tree does not clear). Show before/after
+stats, refund count, and any attribute shortfalls first; only call again with
+apply: new_spec or replace after approval (a checkpoint is created
+automatically before applying).
 
 `;
 

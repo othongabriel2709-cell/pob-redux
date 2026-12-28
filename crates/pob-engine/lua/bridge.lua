@@ -20581,11 +20581,32 @@ M.prepare_rebuild = function(p)
 		targetBudget = b
 	end
 	local asc, keystones, jewels = rebuildUtil.collectKept(spec, keepKeystones, keepJewels)
+	-- Preserve the build's dominant travel attribute (e.g. Dex for Deadeye) instead of PoB's Str default.
+	local attrCounts = { 0, 0, 0 }
+	local attrNames = { "Strength", "Dexterity", "Intelligence" }
+	if IS_POE2 then
+		for _, n in pairs(spec.allocNodes) do
+			if n.isAttribute then
+				for i, name in ipairs(attrNames) do
+					if n.dn == name then attrCounts[i] = attrCounts[i] + 1 break end
+				end
+			end
+		end
+	end
+	local oBefore = build.calcsTab and build.calcsTab.mainOutput or {}
+	local attrVals = { tonumber(oBefore.Str) or 0, tonumber(oBefore.Dex) or 0, tonumber(oBefore.Int) or 0 }
+	local dominant = spec.attributeIndex or 1
+	local bestScore = -1
+	for i = 1, 3 do
+		local sc = attrCounts[i] * 10000 + attrVals[i]
+		if sc > bestScore then dominant, bestScore = i, sc end
+	end
 	local savedMasteries = {}
 	if spec.masterySelections then
 		for k, v in pairs(spec.masterySelections) do savedMasteries[k] = v end
 	end
 	spec:ResetNodes(true)
+	if IS_POE2 then spec.attributeIndex = dominant end
 	for _, id in ipairs(asc) do
 		local n = spec.nodes[id]
 		if n then
@@ -20614,12 +20635,56 @@ M.prepare_rebuild = function(p)
 		budget = targetBudget,
 		keptSpent = keptSpent,
 		remainingBudget = math.max(0, targetBudget - keptSpent),
+		dominantAttribute = attrNames[dominant] or "Strength",
 		keptNodes = {
 			ascendancy = asc,
 			keystones = keystones,
 			jewels = jewels,
 		},
 	}
+end
+
+-- Switch PoE2 travel attribute nodes from surplus stats to satisfy item/gem requirements.
+M.fix_rebuild_attributes = function()
+	ensureBuild()
+	if not IS_POE2 then return { switched = 0 } end
+	local spec = build.spec
+	local names = { Str = "Strength", Dex = "Dexterity", Int = "Intelligence" }
+	local keys = { "Str", "Dex", "Int" }
+	local switched = 0
+	for _ = 1, 40 do
+		local o = build.calcsTab and build.calcsTab.mainOutput or {}
+		local needKey, maxShort = nil, 0
+		for _, k in ipairs(keys) do
+			local short = (tonumber(o["Req" .. k]) or 0) - (tonumber(o[k]) or 0)
+			if short > maxShort then needKey, maxShort = k, short end
+		end
+		if not needKey then break end
+		local donorKey, maxSurplus = nil, 0
+		for _, k in ipairs(keys) do
+			if k ~= needKey then
+				local surplus = (tonumber(o[k]) or 0) - (tonumber(o["Req" .. k]) or 0)
+				if surplus > maxSurplus then donorKey, maxSurplus = k, surplus end
+			end
+		end
+		if not donorKey or maxSurplus < 5 then break end
+		local donorIds = {}
+		for id, n in pairs(spec.allocNodes) do
+			if n.isAttribute and n.dn == names[donorKey] then donorIds[#donorIds + 1] = id end
+		end
+		table.sort(donorIds)
+		local picked = nil
+		for _, id in ipairs(donorIds) do
+			local idx = spec:GetAttributeIndexForNodeId(id, names[needKey])
+			if idx and idx > 0 then picked = { id = id, idx = idx } break end
+		end
+		if not picked then break end
+		spec:SwitchAttributeNode(picked.id, picked.idx)
+		switched = switched + 1
+		spec:BuildAllDependsAndPaths()
+		refresh()
+	end
+	return { switched = switched }
 end
 
 M.compare_rebuild = function(p)
