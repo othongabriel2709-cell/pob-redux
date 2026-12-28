@@ -267,7 +267,13 @@ fn suggest_weapon_swap_v2_uses_asymmetric_free_slots_and_reports_prepare() {
     assert_eq!(res["freeSlotsAvailable"]["set2"], 0);
     let free_set1 = res["freeSlots"]["set1"].as_array().unwrap();
     assert!(!free_set1.is_empty(), "expected freeSlots.set1 to suggest moves or 0-cost allocs: {res}");
-    assert!(!res["prepareMoves"].as_array().unwrap().is_empty(), "expected single-sided prepareMoves: {res}");
+    let prep = res["prepareMoves"].as_array().unwrap();
+    assert!(!prep.is_empty(), "expected single-sided prepareMoves: {res}");
+    for w in prep.windows(2) {
+        let g0 = w[0]["gainForSet"].as_f64().unwrap();
+        let g1 = w[1]["gainForSet"].as_f64().unwrap();
+        assert!(g0 >= g1 - 1e-9, "prepareMoves must be sorted by gainForSet desc: {g0} < {g1}");
+    }
     assert!(
         res["pointsFreed"].as_i64().unwrap() >= 1 || free_set1.iter().any(|r| r["kind"] == "alloc" && r["pointsCost"] == 0),
         "expected either immediate freed point or 0-cost free alloc: {res}"
@@ -286,6 +292,98 @@ fn suggest_weapon_swap_v2_uses_asymmetric_free_slots_and_reports_prepare() {
     }
     let after_spent = call(&engine, "get_tree_state", Value::Null)["passivePointsSpent"].as_i64().unwrap();
     assert_eq!(before_spent - after_spent, res["pointsFreed"].as_i64().unwrap());
+    let _ = std::fs::remove_dir_all(user_dir);
+}
+
+#[test]
+fn suggest_weapon_swap_v2_handles_full_set_and_reports_blocks() {
+    let Some((engine, user_dir)) = boot("pob") else { return };
+    call(&engine, "new_build", json!({ "name": "Full set + blocks test" }));
+    call(&engine, "set_level", json!({ "level": 60 }));
+    call(&engine, "equip_item_raw", json!({ "slot": "Weapon 1", "text": "Rarity: Rare\nTest Mace\nWooden Club\nImplicits: 0\nAdds 30 to 60 Physical Damage" }));
+
+    let g1 = call(&engine, "add_socket_group", json!({}))["groupIndex"].as_u64().unwrap();
+    call(&engine, "add_gem", json!({ "groupIndex": g1, "nameSpec": "Boneshatter" }));
+    call(&engine, "set_main_skill", json!({ "index": g1 }));
+
+    let g2 = call(&engine, "add_socket_group", json!({}))["groupIndex"].as_u64().unwrap();
+    call(&engine, "add_gem", json!({ "groupIndex": g2, "nameSpec": "Fireball" }));
+
+    // Allocate a melee node on main tree, then 2 nodes on Set 2 and cap maxWeaponSets=2
+    // so Set 2 is completely full (spare2 == 0) while Set 1 still has 2 free lagging slots.
+    engine
+        .eval(
+            r#"local spec = launch.main.modes.BUILD.spec
+            local ids = {}
+            for id in pairs(spec.nodes) do ids[#ids + 1] = id end
+            table.sort(ids)
+            local function safe(n)
+                return not n.alloc and not n.ascendancyName and not n.isCampaignReward
+                    and n.type ~= "Keystone" and n.type ~= "Socket" and not n.containJewelSocket and not n.isMultipleChoiceVariant
+            end
+            local function has(n, pat)
+                for _, l in ipairs(n.sd or {}) do
+                    local low = l:lower()
+                    if low:find(pat, 1, true) and not low:find(" if ", 1, true) and not low:find("recently", 1, true) then return true end
+                end
+                return false
+            end
+            for _, id in ipairs(ids) do
+                local n = spec.nodes[id]
+                if safe(n) and n.path and #n.path <= 12 and has(n, "melee damage") then
+                    local ok = true
+                    for _, pn in ipairs(n.path) do
+                        if pn.type == "Keystone" or pn.type == "Socket" or pn.containJewelSocket or pn.isCampaignReward or pn.ascendancyName then
+                            ok = false break
+                        end
+                    end
+                    if ok then spec:AllocNode(n); spec:BuildAllDependsAndPaths(); break end
+                end
+            end"#,
+        )
+        .unwrap();
+    let ws2_ids: Vec<i64> = engine
+        .eval(
+            r#"local spec = launch.main.modes.BUILD.spec
+            local ids, out = {}, {}
+            for id in pairs(spec.nodes) do ids[#ids + 1] = id end
+            table.sort(ids)
+            for _, id in ipairs(ids) do
+                local n = spec.nodes[id]
+                if not n.alloc and not n.ascendancyName and not n.isCampaignReward
+                    and n.type ~= "Keystone" and n.type ~= "Socket" and not n.containJewelSocket and not n.isMultipleChoiceVariant
+                    and n.path and #n.path == 1
+                then
+                    out[#out + 1] = id
+                    if #out == 2 then break end
+                end
+            end
+            return out"#,
+        )
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_i64().unwrap())
+        .collect();
+    for id in ws2_ids {
+        call(&engine, "alloc_node", json!({ "id": id, "weaponSet": 2 }));
+    }
+    engine.eval("launch.main.modes.BUILD.maxWeaponSets = 2").unwrap();
+    engine.call("refresh", &Value::Null).unwrap();
+    let res = call(&engine, "suggest_weapon_swap", json!({ "keepDefences": true, "allowTradeoff": false, "limit": 8 }));
+    assert_eq!(res["weaponSetPointsUsed"]["set2"], 2, "expected Set 2 full: {res}");
+    assert_eq!(res["freeSlotsAvailable"]["set1"], 2, "expected 2 free slots on Set 1 even when Set 2 is full: {res}");
+    assert_eq!(res["freeSlotsAvailable"]["set2"], 0);
+    assert!(
+        res["blockedByDefences"]["count"].is_u64() && res["blockedByTradeoff"]["count"].is_u64(),
+        "expected structured block counters: {res}"
+    );
+    assert_ne!(
+        res["reason"].as_str().unwrap_or(""),
+        "weapon set passive points are already fully used",
+        "must not bail out when only one set is full: {res}"
+    );
     let _ = std::fs::remove_dir_all(user_dir);
 }
 

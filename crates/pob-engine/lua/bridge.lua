@@ -20838,19 +20838,40 @@ function weaponSwap.reachable(spec, maxCount)
 	return out
 end
 
--- Runs calcFunc({ removeNodes }) for allocated nodes and ({ addNodes }) for reachable nodes without touching live build state.
+local SWAP_EPS = 1e-4
+local SWAP_MIN_RATIO = 2.5
+
+function weaponSwap.round4(v)
+	return math.floor(v * 10000 + 0.5) / 10000
+end
+
+function weaponSwap.byGainThenId(a, b)
+	if a.gainForSet ~= b.gainForSet then return a.gainForSet > b.gainForSet end
+	return a.id < b.id
+end
+
+function weaponSwap.classify(g1, g2)
+	local f1 = g1 > SWAP_EPS and (g2 <= SWAP_EPS or g1 > g2 * SWAP_MIN_RATIO)
+	local f2 = g2 > SWAP_EPS and (g1 <= SWAP_EPS or g2 > g1 * SWAP_MIN_RATIO)
+	if f1 and not f2 then return "set1" end
+	if f2 and not f1 then return "set2" end
+	if g1 > SWAP_EPS and g2 > SWAP_EPS then return "both" end
+	return "none"
+end
+
+-- Runs calcFunc for allocated removals and reachable additions without touching live state.
 function weaponSwap.evalGroup(groupIdx, role, nodes, reachEntries)
 	local origMain = build.mainSocketGroup
 	local origSkillNum = build.calcsTab and build.calcsTab.input and build.calcsTab.input.skill_number
 	local origModFlag = build.modFlag
-	local base, stats, addStats = nil, {}, {}
+	local stats, addStats = {}, {}
 	local ok, err = pcall(function()
 		build.mainSocketGroup = groupIdx
 		if build.calcsTab and build.calcsTab.input then
 			build.calcsTab.input.skill_number = groupIdx
 		end
 		local calcFunc, calcBase = build.calcsTab.calcs.getMiscCalculator(build)
-		base = calcBase or withoutFullDPS(calcFunc, {}, false)
+		local base = calcBase or withoutFullDPS(calcFunc, {}, false)
 		local baseDps, baseEff = swapEffectScore(base, role)
 		for _, node in ipairs(nodes) do
 			local out = withoutFullDPS(calcFunc, { removeNodes = { [node] = true } }, false)
@@ -20870,9 +20891,12 @@ function weaponSwap.evalGroup(groupIdx, role, nodes, reachEntries)
 			local outDps, outEff = swapEffectScore(out, role)
 			local dpsGain = baseDps > 1e-6 and ((outDps - baseDps) / baseDps) or 0
 			local effGain = baseEff > 1e-6 and ((outEff - baseEff) / baseEff) or 0
+			local defBad, defDelta = swapDefenceDelta(base, out)
 			addStats[entry.id] = {
 				gain = math.max(0, dpsGain) + math.max(0, effGain),
 				dpsGain = math.max(0, dpsGain),
+				defBad = defBad,
+				defDelta = defDelta,
 			}
 		end
 	end)
@@ -20909,7 +20933,6 @@ local function peelSet(candidates, allowedMap, mode)
 							break
 						end
 					end
-					-- A node whose only link is another peeled node in the same set attaches once that parent allocates.
 					if not hasLink then
 						for _, adj in ipairs(n.linked or {}) do
 							if picked[adj.id] then hasLink = true break end
@@ -20925,6 +20948,222 @@ local function peelSet(candidates, allowedMap, mode)
 		end
 	end
 	return order
+end
+
+function weaponSwap.scoreAllocated(spec, nodeIds, stats1, stats2, keepDefences, allowTradeoff)
+	local allow1, allow2, list1, list2 = {}, {}, {}, {}
+	local compRows, defBlocked, trBlocked = {}, {}, {}
+	for _, id in ipairs(nodeIds) do
+		local s1, s2 = stats1[id], stats2[id]
+		local l1, l2 = s1.loss, s2.loss
+		local n = spec.nodes[id]
+		local name = n.dn or n.name or tostring(id)
+		local rec = weaponSwap.classify(l1, l2)
+		if rec ~= "none" then
+			compRows[#compRows + 1] = {
+				id = id,
+				name = name,
+				type = n.type,
+				kind = "allocated",
+				gainSet1 = weaponSwap.round4(l1),
+				gainSet2 = weaponSwap.round4(l2),
+				gainBoth = weaponSwap.round4(l1 + l2),
+				recommended = rec,
+				score = math.max(l1, l2, (l1 + l2) * 0.5),
+				defBad = s1.defBad or s2.defBad,
+			}
+		end
+		local strict1 = l1 > SWAP_EPS and l2 <= SWAP_EPS
+		local strict2 = l2 > SWAP_EPS and l1 <= SWAP_EPS
+		local trade1 = l1 > SWAP_EPS and l1 > l2 * SWAP_MIN_RATIO
+		local trade2 = l2 > SWAP_EPS and l2 > l1 * SWAP_MIN_RATIO
+		local fav1, fav2
+		if allowTradeoff then fav1, fav2 = trade1, trade2 else fav1, fav2 = strict1, strict2 end
+		local defOk = (not keepDefences) or (not s1.defBad and not s2.defBad)
+		if defOk then
+			if fav1 and not fav2 then
+				allow1[id] = true
+				list1[#list1 + 1] = id
+			elseif fav2 and not fav1 then
+				allow2[id] = true
+				list2[#list2 + 1] = id
+			elseif not allowTradeoff and (trade1 or trade2) then
+				local sp, so = trade1 and s1 or s2, trade1 and s2 or s1
+				trBlocked[#trBlocked + 1] = {
+					id = id,
+					name = name,
+					side = trade1 and "set1" or "set2",
+					gainForSet = weaponSwap.round4(sp.loss),
+					otherSetLoss = weaponSwap.round4(so.loss),
+				}
+			end
+		elseif (fav1 and not fav2) or (fav2 and not fav1) then
+			local is1 = fav1 and not fav2
+			local sp, so = is1 and s1 or s2, is1 and s2 or s1
+			local row = {
+				id = id,
+				name = name,
+				side = is1 and "set1" or "set2",
+				gainForSet = weaponSwap.round4(sp.loss),
+				defenceDelta = sp.defBad and sp.defDelta or so.defDelta,
+			}
+			if so.loss > SWAP_EPS then row.otherSetLoss = weaponSwap.round4(so.loss) end
+			defBlocked[#defBlocked + 1] = row
+		end
+	end
+	table.sort(defBlocked, weaponSwap.byGainThenId)
+	table.sort(trBlocked, weaponSwap.byGainThenId)
+	return allow1, allow2, list1, list2, compRows, defBlocked, trBlocked
+end
+
+function weaponSwap.hasSafeLink(spec, nodeId, oppMoved, mode)
+	local n = spec.nodes[nodeId]
+	for _, adj in ipairs(n and n.linked or {}) do
+		if adj.alloc and not oppMoved[adj.id] and ((adj.allocMode or 0) == 0 or adj.allocMode == mode) then
+			return true
+		end
+	end
+	return false
+end
+
+function weaponSwap.scoreReachable(spec, reachEntries, add1, add2, movedTo1, movedTo2, compRows, keepDefences)
+	local freeAlloc = { {}, {} }
+	for _, entry in ipairs(reachEntries) do
+		local a1, a2 = add1[entry.id], add2[entry.id]
+		local g1, g2 = a1 and a1.gain or 0, a2 and a2.gain or 0
+		local defBad = (a1 and a1.defBad) or (a2 and a2.defBad) or false
+		local rec = weaponSwap.classify(g1, g2)
+		local n = entry.node
+		local name = n.dn or n.name or tostring(entry.id)
+		if rec ~= "none" then
+			compRows[#compRows + 1] = {
+				id = entry.id,
+				name = name,
+				type = n.type,
+				kind = "unallocated",
+				gainSet1 = weaponSwap.round4(g1),
+				gainSet2 = weaponSwap.round4(g2),
+				gainBoth = weaponSwap.round4(g1 + g2),
+				recommended = rec,
+				score = math.max(g1, g2, (g1 + g2) * 0.5),
+				defBad = defBad,
+			}
+		end
+		if (not keepDefences) or (not defBad) then
+			local opts = {
+				{ mode = 1, can = entry.canSet1, gain = g1, other = g2, opp = movedTo2, ok = rec == "set1" or (rec == "both" and g1 >= g2) },
+				{ mode = 2, can = entry.canSet2, gain = g2, other = g1, opp = movedTo1, ok = rec == "set2" or (rec == "both" and g2 > g1) },
+			}
+			for _, o in ipairs(opts) do
+				if o.can and o.ok and o.gain > SWAP_EPS and weaponSwap.hasSafeLink(spec, entry.id, o.opp, o.mode) then
+					local row = {
+						id = entry.id,
+						name = name,
+						type = n.type,
+						kind = "alloc",
+						side = "set" .. o.mode,
+						gainForSet = weaponSwap.round4(o.gain),
+						otherSetGain = o.other > SWAP_EPS and weaponSwap.round4(o.other) or nil,
+					}
+					if defBad then
+						row.defenceDelta = (a1 and a1.defBad) and a1.defDelta or (a2 and a2.defDelta)
+					end
+					freeAlloc[o.mode][#freeAlloc[o.mode] + 1] = row
+				end
+			end
+		end
+	end
+	table.sort(freeAlloc[1], weaponSwap.byGainThenId)
+	table.sort(freeAlloc[2], weaponSwap.byGainThenId)
+	return freeAlloc[1], freeAlloc[2]
+end
+
+function weaponSwap.packRange(spec, order, startIdx, count, statsPrimary, statsOther)
+	local deallocOrder, allocOrder, rows = {}, {}, array({})
+	for i = startIdx, startIdx + count - 1 do deallocOrder[#deallocOrder + 1] = order[i] end
+	for i = #deallocOrder, 1, -1 do
+		local id = deallocOrder[i]
+		local n = spec.nodes[id]
+		local sp, so = statsPrimary[id], statsOther[id]
+		allocOrder[#allocOrder + 1] = id
+		local row = {
+			id = id,
+			name = n.dn or n.name or tostring(id),
+			type = n.type,
+			gainForSet = weaponSwap.round4(sp.loss),
+		}
+		if so.loss > SWAP_EPS then row.otherSetLoss = weaponSwap.round4(so.loss) end
+		if sp.defBad or so.defBad then row.defenceDelta = sp.defBad and sp.defDelta or so.defDelta end
+		rows[#rows + 1] = row
+	end
+	return rows, deallocOrder, allocOrder
+end
+
+function weaponSwap.buildSteps(d1, d2, a1, a2, fa1List, fa2List, fa1Count, fa2Count)
+	local steps = array({})
+	for _, id in ipairs(d1) do steps[#steps + 1] = { action = "dealloc", id = id } end
+	for _, id in ipairs(d2) do steps[#steps + 1] = { action = "dealloc", id = id } end
+	for _, id in ipairs(a1) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 1 } end
+	for _, id in ipairs(a2) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 2 } end
+	for i = 1, fa1Count do steps[#steps + 1] = { action = "alloc", id = fa1List[i].id, weaponSet = 1 } end
+	for i = 1, fa2Count do steps[#steps + 1] = { action = "alloc", id = fa2List[i].id, weaponSet = 2 } end
+	return steps
+end
+
+function weaponSwap.collectPrep(spec, best, stats1, spare1, spare2, usedInPlan, limit)
+	local prep = {}
+	local sides = {
+		{ mode = 1, order = best.order1, start = best.fm1 + best.k + 1, sp = stats1, so = best.stats2,
+		  fa = best.freeAlloc1, faStart = best.fa1 + 1, rem = spare1 - best.fm1 - best.k, remAlloc = spare1 - best.fm1 - best.fa1 - best.k },
+		{ mode = 2, order = best.order2, start = best.fm2 + best.k + 1, sp = best.stats2, so = stats1,
+		  fa = best.freeAlloc2, faStart = best.fa2 + 1, rem = spare2 - best.fm2 - best.k, remAlloc = spare2 - best.fm2 - best.fa2 - best.k },
+	}
+	for _, s in ipairs(sides) do
+		local other = s.mode == 1 and 2 or 1
+		if s.rem > 0 then
+			for i = s.start, #s.order do
+				local id = s.order[i]
+				if not usedInPlan[id] then
+					local n = spec.nodes[id]
+					local sp, so = s.sp[id], s.so[id]
+					local row = {
+						side = "set" .. s.mode,
+						kind = "move",
+						id = id,
+						name = n.dn or n.name or tostring(id),
+						type = n.type,
+						gainForSet = weaponSwap.round4(sp.loss),
+						unlocksWhen = "spend 1 point in Set " .. other .. " to turn this into a free main-tree point",
+					}
+					if so.loss > SWAP_EPS then row.otherSetLoss = weaponSwap.round4(so.loss) end
+					if sp.defBad or so.defBad then row.defenceDelta = sp.defBad and sp.defDelta or so.defDelta end
+					prep[#prep + 1] = row
+				end
+			end
+		end
+		if s.remAlloc > 0 then
+			for i = s.faStart, #s.fa do
+				local r = s.fa[i]
+				if not usedInPlan[r.id] then
+					prep[#prep + 1] = {
+						side = "set" .. s.mode,
+						kind = "alloc",
+						id = r.id,
+						name = r.name,
+						type = r.type,
+						gainForSet = r.gainForSet,
+						otherSetGain = r.otherSetGain,
+						defenceDelta = r.defenceDelta,
+						unlocksWhen = "uses spare Set " .. s.mode .. " points; pair later with Set " .. other,
+					}
+				end
+			end
+		end
+	end
+	table.sort(prep, weaponSwap.byGainThenId)
+	local out = array({})
+	for i = 1, math.min(limit, #prep) do out[i] = prep[i] end
+	return out
 end
 
 M.suggest_weapon_swap = function(p)
@@ -20943,7 +21182,9 @@ M.suggest_weapon_swap = function(p)
 	local limit = math.max(1, math.min(math.floor(tonumber(p.limit) or 12), 24))
 	local mainIdx = build.mainSocketGroup or 1
 	local mainGroup = build.skillsTab.socketGroupList[mainIdx]
-	local mainName = mainGroup and ((mainGroup.label and mainGroup.label ~= "" and mainGroup.label) or (mainGroup.gemList and mainGroup.gemList[1] and mainGroup.gemList[1].nameSpec)) or ("Group " .. mainIdx)
+	local mainName = mainGroup and ((mainGroup.label and mainGroup.label ~= "" and mainGroup.label)
+		or (mainGroup.gemList and mainGroup.gemList[1] and mainGroup.gemList[1].nameSpec))
+		or ("Group " .. mainIdx)
 	local spentBefore = nodeUtil.passivePointsSpent(used, ws1, ws2, ws3)
 	local baseOut = {
 		weaponSetPointsAvailable = avail,
@@ -20974,411 +21215,107 @@ M.suggest_weapon_swap = function(p)
 		baseOut.reason = "weapon set passive points are already fully used"
 		return baseOut
 	end
-	local explicit = tonumber(p.set2Group)
-	local cands = weaponSwap.candidates(mainIdx, explicit)
+	local cands = weaponSwap.candidates(mainIdx, tonumber(p.set2Group))
 	if #cands == 0 then
 		baseOut.reason = "no secondary skill found that can run in weapon set 2"
 		return baseOut
 	end
 
-	-- Collect eligible main-tree nodes and 1-step reachable nodes deterministically.
-	local nodeIds = {}
+	local nodeIds, nodes = {}, {}
 	for id, n in pairs(spec.allocNodes) do
 		if weaponSwap.movable(n) then nodeIds[#nodeIds + 1] = id end
 	end
 	table.sort(nodeIds)
-	local nodes = {}
 	for i, id in ipairs(nodeIds) do nodes[i] = spec.nodes[id] end
 	local reachEntries = weaponSwap.reachable(spec, 48)
-
-	local eps = 1e-4
-	local minRatio = 2.5
-	local function round4(v) return math.floor(v * 10000 + 0.5) / 10000 end
-	local function classify(g1, g2)
-		local f1 = g1 > eps and (g2 <= eps or g1 > g2 * minRatio)
-		local f2 = g2 > eps and (g1 <= eps or g2 > g1 * minRatio)
-		if f1 and not f2 then return "set1" end
-		if f2 and not f1 then return "set2" end
-		if g1 > eps and g2 > eps then return "both" end
-		return "none"
-	end
-
 	local stats1, add1 = weaponSwap.evalGroup(mainIdx, weaponSwap.groupRole(mainGroup) or "secondary", nodes, reachEntries)
+
 	local best = nil
 	for _, cand in ipairs(cands) do
 		local stats2, add2 = weaponSwap.evalGroup(cand.index, cand.role, nodes, reachEntries)
-		local allow1, allow2, list1, list2 = {}, {}, {}, {}
-		local defBlocked, trBlocked = {}, {}
-		local compRows = {}
-		for _, id in ipairs(nodeIds) do
-			local s1, s2 = stats1[id], stats2[id]
-			local l1, l2 = s1.loss, s2.loss
-			local rec = classify(l1, l2)
-			if rec ~= "none" then
-				local n = spec.nodes[id]
-				compRows[#compRows + 1] = {
-					id = id,
-					name = n.dn or n.name or tostring(id),
-					type = n.type,
-					kind = "allocated",
-					gainSet1 = round4(l1),
-					gainSet2 = round4(l2),
-					gainBoth = round4(l1 + l2),
-					recommended = rec,
-					score = math.max(l1, l2, (l1 + l2) * 0.5),
-					defBad = s1.defBad or s2.defBad,
-				}
-			end
-			local defOk = (not keepDefences) or (not s1.defBad and not s2.defBad)
-			local strictFav1 = l1 > eps and l2 <= eps
-			local strictFav2 = l2 > eps and l1 <= eps
-			local tradeFav1 = l1 > eps and l1 > l2 * minRatio
-			local tradeFav2 = l2 > eps and l2 > l1 * minRatio
-			local fav1, fav2
-			if allowTradeoff then
-				fav1, fav2 = tradeFav1, tradeFav2
-			else
-				fav1, fav2 = strictFav1, strictFav2
-			end
-			if defOk then
-				if fav1 and not fav2 then
-					allow1[id] = true
-					list1[#list1 + 1] = id
-				elseif fav2 and not fav1 then
-					allow2[id] = true
-					list2[#list2 + 1] = id
-				elseif not allowTradeoff and (tradeFav1 or tradeFav2) then
-					local n = spec.nodes[id]
-					local side = tradeFav1 and "set1" or "set2"
-					local sp = tradeFav1 and s1 or s2
-					local so = tradeFav1 and s2 or s1
-					trBlocked[#trBlocked + 1] = {
-						id = id,
-						name = n.dn or n.name or tostring(id),
-						side = side,
-						gainForSet = round4(sp.loss),
-						otherSetLoss = round4(so.loss),
-					}
-				end
-			elseif (fav1 and not fav2) or (fav2 and not fav1) then
-				local n = spec.nodes[id]
-				local is1 = fav1 and not fav2
-				local sp = is1 and s1 or s2
-				local so = is1 and s2 or s1
-				local row = {
-					id = id,
-					name = n.dn or n.name or tostring(id),
-					side = is1 and "set1" or "set2",
-					gainForSet = round4(sp.loss),
-					defenceDelta = sp.defBad and sp.defDelta or so.defDelta,
-				}
-				if so.loss > eps then row.otherSetLoss = round4(so.loss) end
-				defBlocked[#defBlocked + 1] = row
-			end
-		end
-
-		local freeAlloc1, freeAlloc2 = {}, {}
-		for _, entry in ipairs(reachEntries) do
-			local g1 = add1[entry.id] and add1[entry.id].gain or 0
-			local g2 = add2[entry.id] and add2[entry.id].gain or 0
-			local rec = classify(g1, g2)
-			local n = entry.node
-			local name = n.dn or n.name or tostring(entry.id)
-			if rec ~= "none" then
-				compRows[#compRows + 1] = {
-					id = entry.id,
-					name = name,
-					type = n.type,
-					kind = "unallocated",
-					gainSet1 = round4(g1),
-					gainSet2 = round4(g2),
-					gainBoth = round4(g1 + g2),
-					recommended = rec,
-					score = math.max(g1, g2, (g1 + g2) * 0.5),
-				}
-			end
-			if entry.canSet1 and g1 > eps and (rec == "set1" or (rec == "both" and g1 >= g2)) then
-				freeAlloc1[#freeAlloc1 + 1] = {
-					id = entry.id,
-					name = name,
-					type = n.type,
-					kind = "alloc",
-					side = "set1",
-					gainForSet = round4(g1),
-					otherSetGain = g2 > eps and round4(g2) or nil,
-				}
-			end
-			if entry.canSet2 and g2 > eps and (rec == "set2" or (rec == "both" and g2 > g1)) then
-				freeAlloc2[#freeAlloc2 + 1] = {
-					id = entry.id,
-					name = name,
-					type = n.type,
-					kind = "alloc",
-					side = "set2",
-					gainForSet = round4(g2),
-					otherSetGain = g1 > eps and round4(g1) or nil,
-				}
-			end
-		end
-		table.sort(freeAlloc1, function(a, b)
-			if a.gainForSet ~= b.gainForSet then return a.gainForSet > b.gainForSet end
-			return a.id < b.id
-		end)
-		table.sort(freeAlloc2, function(a, b)
-			if a.gainForSet ~= b.gainForSet then return a.gainForSet > b.gainForSet end
-			return a.id < b.id
-		end)
+		local allow1, allow2, list1, list2, compRows, defBlocked, trBlocked =
+			weaponSwap.scoreAllocated(spec, nodeIds, stats1, stats2, keepDefences, allowTradeoff)
+		local order1, order2 = peelSet(list1, allow1, 1), peelSet(list2, allow2, 2)
+		local movedTo1, movedTo2 = {}, {}
+		for _, id in ipairs(order1) do movedTo1[id] = true end
+		for _, id in ipairs(order2) do movedTo2[id] = true end
+		local freeAlloc1, freeAlloc2 = weaponSwap.scoreReachable(
+			spec, reachEntries, add1, add2, movedTo1, movedTo2, compRows, keepDefences)
 		table.sort(compRows, function(a, b)
 			if a.score ~= b.score then return a.score > b.score end
 			return a.id < b.id
 		end)
-		table.sort(defBlocked, function(a, b)
-			if a.gainForSet ~= b.gainForSet then return a.gainForSet > b.gainForSet end
-			return a.id < b.id
-		end)
-		table.sort(trBlocked, function(a, b)
-			if a.gainForSet ~= b.gainForSet then return a.gainForSet > b.gainForSet end
-			return a.id < b.id
-		end)
-
-		local order1 = peelSet(list1, allow1, 1)
-		local order2 = peelSet(list2, allow2, 2)
-		-- Avoid suggesting a free unallocated node whose only link is moving to the opposite weapon set.
-		local movedTo1, movedTo2 = {}, {}
-		for _, id in ipairs(order1) do movedTo1[id] = true end
-		for _, id in ipairs(order2) do movedTo2[id] = true end
-		local function filterFreeAlloc(list, oppMoved, mode)
-			local kept = {}
-			for _, r in ipairs(list) do
-				local n = spec.nodes[r.id]
-				local okLink = false
-				for _, adj in ipairs(n and n.linked or {}) do
-					if adj.alloc and not oppMoved[adj.id] and ((adj.allocMode or 0) == 0 or adj.allocMode == mode) then
-						okLink = true
-						break
-					end
-				end
-				if okLink then kept[#kept + 1] = r end
-			end
-			return kept
-		end
-		freeAlloc1 = filterFreeAlloc(freeAlloc1, movedTo2, 1)
-		freeAlloc2 = filterFreeAlloc(freeAlloc2, movedTo1, 2)
-		-- Free slots on the lagging set can immediately move nodes (saving 1 passive point each) or allocate new ones at 0 cost.
-		local fm1 = math.min(freeSet1, #order1, limit)
-		local fm2 = math.min(freeSet2, #order2, limit)
+		local fm1, fm2 = math.min(freeSet1, #order1, limit), math.min(freeSet2, #order2, limit)
 		local fa1 = math.min(math.max(0, freeSet1 - fm1), #freeAlloc1, limit)
 		local fa2 = math.min(math.max(0, freeSet2 - fm2), #freeAlloc2, limit)
-		local k = math.min(#order1 - fm1, #order2 - fm2, math.max(0, spare1 - fm1), math.max(0, spare2 - fm2), math.max(0, limit - math.max(fm1, fm2)))
-		if k < 0 then k = 0 end
+		local k = math.max(0, math.min(
+			#order1 - fm1, #order2 - fm2, math.max(0, spare1 - fm1), math.max(0, spare2 - fm2), math.max(0, limit - math.max(fm1, fm2))))
 		local score = (fm1 + fm2 + k) * 10 + (fa1 + fa2) * 3 + (#order1 - fm1 - k) + (#order2 - fm2 - k)
 		if not best or score > best.score or (score == best.score and cand.prio < best.cand.prio) then
 			best = {
-				cand = cand,
-				stats2 = stats2,
-				order1 = order1,
-				order2 = order2,
-				fm1 = fm1,
-				fm2 = fm2,
-				fa1 = fa1,
-				fa2 = fa2,
-				k = k,
-				freeAlloc1 = freeAlloc1,
-				freeAlloc2 = freeAlloc2,
-				compRows = compRows,
-				defBlocked = defBlocked,
-				trBlocked = trBlocked,
-				score = score,
+				cand = cand, stats2 = stats2, order1 = order1, order2 = order2,
+				fm1 = fm1, fm2 = fm2, fa1 = fa1, fa2 = fa2, k = k,
+				freeAlloc1 = freeAlloc1, freeAlloc2 = freeAlloc2,
+				compRows = compRows, defBlocked = defBlocked, trBlocked = trBlocked, score = score,
 			}
 		end
 	end
 
 	baseOut.candidatesChecked = #cands
-	if best and best.cand then
-		baseOut.set2Group = { index = best.cand.index, skill = best.cand.skill, role = best.cand.role }
-	end
 	if not best then
 		baseOut.reason = "no safe Set 1 / Set 2 node pair found to free passive points"
 		return baseOut
 	end
-
-	-- Surface defence/tradeoff blocks so the caller knows why safe mode returned fewer results.
+	baseOut.set2Group = { index = best.cand.index, skill = best.cand.skill, role = best.cand.role }
 	baseOut.blockedByDefences.count = #best.defBlocked
 	for i = 1, math.min(5, #best.defBlocked) do baseOut.blockedByDefences.samples[i] = best.defBlocked[i] end
 	baseOut.blockedByTradeoff.count = #best.trBlocked
 	for i = 1, math.min(5, #best.trBlocked) do baseOut.blockedByTradeoff.samples[i] = best.trBlocked[i] end
-
-	-- Cost-benefit comparison table (Set 1 vs Set 2 vs Both).
 	for i = 1, math.min(limit, #best.compRows) do
 		local r = best.compRows[i]
-		local row = {
-			id = r.id,
-			name = r.name,
-			type = r.type,
-			kind = r.kind,
-			gainSet1 = r.gainSet1,
-			gainSet2 = r.gainSet2,
-			gainBoth = r.gainBoth,
-			recommended = r.recommended,
+		baseOut.nodeComparison[i] = {
+			id = r.id, name = r.name, type = r.type, kind = r.kind,
+			gainSet1 = r.gainSet1, gainSet2 = r.gainSet2, gainBoth = r.gainBoth,
+			recommended = r.recommended, affectsDefences = r.defBad or nil,
 		}
-		if r.defBad then row.affectsDefences = true end
-		baseOut.nodeComparison[i] = row
 	end
 
-	local function packRange(order, startIdx, count, statsPrimary, statsOther)
-		local deallocOrder, allocOrder, rows = {}, {}, array({})
-		for i = startIdx, startIdx + count - 1 do deallocOrder[#deallocOrder + 1] = order[i] end
-		for i = #deallocOrder, 1, -1 do
-			local id = deallocOrder[i]
-			local n = spec.nodes[id]
-			local sp, so = statsPrimary[id], statsOther[id]
-			allocOrder[#allocOrder + 1] = id
-			local row = {
-				id = id,
-				name = n.dn or n.name or tostring(id),
-				type = n.type,
-				gainForSet = round4(sp.loss),
-			}
-			if so.loss > eps then row.otherSetLoss = round4(so.loss) end
-			if sp.defBad or so.defBad then row.defenceDelta = sp.defBad and sp.defDelta or so.defDelta end
-			rows[#rows + 1] = row
-		end
-		return rows, deallocOrder, allocOrder
-	end
+	local fRows1, fd1, faOrder1 = weaponSwap.packRange(spec, best.order1, 1, best.fm1, stats1, best.stats2)
+	local fRows2, fd2, faOrder2 = weaponSwap.packRange(spec, best.order2, 1, best.fm2, best.stats2, stats1)
+	for _, r in ipairs(fRows1) do r.kind, r.side, r.pointsSaved = "move", "set1", 1; baseOut.freeSlots.set1[#baseOut.freeSlots.set1 + 1] = r end
+	for i = 1, best.fa1 do local r = best.freeAlloc1[i]; r.pointsCost = 0; baseOut.freeSlots.set1[#baseOut.freeSlots.set1 + 1] = r end
+	for _, r in ipairs(fRows2) do r.kind, r.side, r.pointsSaved = "move", "set2", 1; baseOut.freeSlots.set2[#baseOut.freeSlots.set2 + 1] = r end
+	for i = 1, best.fa2 do local r = best.freeAlloc2[i]; r.pointsCost = 0; baseOut.freeSlots.set2[#baseOut.freeSlots.set2 + 1] = r end
+	baseOut.freeSlots.steps = weaponSwap.buildSteps(fd1, fd2, faOrder1, faOrder2, best.freeAlloc1, best.freeAlloc2, best.fa1, best.fa2)
 
-	-- 1) Free slots on the lagging weapon set (|ws1 - ws2|): immediate 0-cost alloc or 1-point-saving move.
-	local fRows1, fd1, faOrder1 = packRange(best.order1, 1, best.fm1, stats1, best.stats2)
-	local fRows2, fd2, faOrder2 = packRange(best.order2, 1, best.fm2, best.stats2, stats1)
-	local freeSteps = array({})
-	for _, r in ipairs(fRows1) do
-		r.kind = "move"
-		r.side = "set1"
-		r.pointsSaved = 1
-		baseOut.freeSlots.set1[#baseOut.freeSlots.set1 + 1] = r
-	end
-	for i = 1, best.fa1 do
-		local r = best.freeAlloc1[i]
-		r.pointsCost = 0
-		baseOut.freeSlots.set1[#baseOut.freeSlots.set1 + 1] = r
-	end
-	for _, r in ipairs(fRows2) do
-		r.kind = "move"
-		r.side = "set2"
-		r.pointsSaved = 1
-		baseOut.freeSlots.set2[#baseOut.freeSlots.set2 + 1] = r
-	end
-	for i = 1, best.fa2 do
-		local r = best.freeAlloc2[i]
-		r.pointsCost = 0
-		baseOut.freeSlots.set2[#baseOut.freeSlots.set2 + 1] = r
-	end
-	for _, id in ipairs(fd1) do freeSteps[#freeSteps + 1] = { action = "dealloc", id = id } end
-	for _, id in ipairs(fd2) do freeSteps[#freeSteps + 1] = { action = "dealloc", id = id } end
-	for _, id in ipairs(faOrder1) do freeSteps[#freeSteps + 1] = { action = "alloc", id = id, weaponSet = 1 } end
-	for _, id in ipairs(faOrder2) do freeSteps[#freeSteps + 1] = { action = "alloc", id = id, weaponSet = 2 } end
-	for i = 1, best.fa1 do freeSteps[#freeSteps + 1] = { action = "alloc", id = best.freeAlloc1[i].id, weaponSet = 1 } end
-	for i = 1, best.fa2 do freeSteps[#freeSteps + 1] = { action = "alloc", id = best.freeAlloc2[i].id, weaponSet = 2 } end
-	baseOut.freeSlots.steps = freeSteps
+	local rows1 = weaponSwap.packRange(spec, best.order1, best.fm1 + 1, best.k, stats1, best.stats2)
+	local rows2 = weaponSwap.packRange(spec, best.order2, best.fm2 + 1, best.k, best.stats2, stats1)
+	local _, d1, a1 = weaponSwap.packRange(spec, best.order1, 1, best.fm1 + best.k, stats1, best.stats2)
+	local _, d2, a2 = weaponSwap.packRange(spec, best.order2, 1, best.fm2 + best.k, best.stats2, stats1)
+	local steps = weaponSwap.buildSteps(d1, d2, a1, a2, best.freeAlloc1, best.freeAlloc2, best.fa1, best.fa2)
 
-	-- 2) Symmetric Set 1 / Set 2 pairs. When combined with free-slot moves, emit one valid
-	-- leaf-first dealloc -> root-first alloc sequence so parent nodes are never orphaned.
-	local rows1, _, _ = packRange(best.order1, best.fm1 + 1, best.k, stats1, best.stats2)
-	local rows2, _, _ = packRange(best.order2, best.fm2 + 1, best.k, best.stats2, stats1)
-	local _, d1, a1 = packRange(best.order1, 1, best.fm1 + best.k, stats1, best.stats2)
-	local _, d2, a2 = packRange(best.order2, 1, best.fm2 + best.k, best.stats2, stats1)
-	local steps = array({})
-	for _, id in ipairs(d1) do steps[#steps + 1] = { action = "dealloc", id = id } end
-	for _, id in ipairs(d2) do steps[#steps + 1] = { action = "dealloc", id = id } end
-	for _, id in ipairs(a1) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 1 } end
-	for _, id in ipairs(a2) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 2 } end
-	for i = 1, best.fa1 do steps[#steps + 1] = { action = "alloc", id = best.freeAlloc1[i].id, weaponSet = 1 } end
-	for i = 1, best.fa2 do steps[#steps + 1] = { action = "alloc", id = best.freeAlloc2[i].id, weaponSet = 2 } end
-
-	-- 3) Single-sided "prepare" moves (no opposite node right now, but sets up a future free main-tree point).
 	local usedInPlan = {}
-	for _, id in ipairs(fd1) do usedInPlan[id] = true end
-	for _, id in ipairs(fd2) do usedInPlan[id] = true end
 	for _, id in ipairs(d1) do usedInPlan[id] = true end
 	for _, id in ipairs(d2) do usedInPlan[id] = true end
 	for i = 1, best.fa1 do usedInPlan[best.freeAlloc1[i].id] = true end
 	for i = 1, best.fa2 do usedInPlan[best.freeAlloc2[i].id] = true end
-	local prep = {}
-	local function addPrepMoves(order, startIdx, side, statsPrimary, statsOther, canSpare)
-		if canSpare <= 0 then return end
-		for i = startIdx, #order do
-			local id = order[i]
-			if not usedInPlan[id] then
-				local n = spec.nodes[id]
-				local sp, so = statsPrimary[id], statsOther[id]
-				local row = {
-					side = side,
-					kind = "move",
-					id = id,
-					name = n.dn or n.name or tostring(id),
-					type = n.type,
-					gainForSet = round4(sp.loss),
-					unlocksWhen = side == "set1"
-						and "spend 1 point in Set 2 (or move a Set 2 node) to turn this into a free main-tree point"
-						or "spend 1 point in Set 1 (or move a Set 1 node) to turn this into a free main-tree point",
-				}
-				if so.loss > eps then row.otherSetLoss = round4(so.loss) end
-				if sp.defBad or so.defBad then row.defenceDelta = sp.defBad and sp.defDelta or so.defDelta end
-				prep[#prep + 1] = row
-			end
-		end
-	end
-	addPrepMoves(best.order1, best.fm1 + best.k + 1, "set1", stats1, best.stats2, spare1 - best.fm1 - best.k)
-	addPrepMoves(best.order2, best.fm2 + best.k + 1, "set2", best.stats2, stats1, spare2 - best.fm2 - best.k)
-	for i = best.fa1 + 1, #best.freeAlloc1 do
-		local r = best.freeAlloc1[i]
-		if not usedInPlan[r.id] and (spare1 - best.fm1 - best.fa1 - best.k) > 0 then
-			prep[#prep + 1] = {
-				side = "set1",
-				kind = "alloc",
-				id = r.id,
-				name = r.name,
-				type = r.type,
-				gainForSet = r.gainForSet,
-				otherSetGain = r.otherSetGain,
-				unlocksWhen = "allocates on Set 1 using spare weapon set points; can be paired later with a Set 2 node",
-			}
-		end
-	end
-	for i = best.fa2 + 1, #best.freeAlloc2 do
-		local r = best.freeAlloc2[i]
-		if not usedInPlan[r.id] and (spare2 - best.fm2 - best.fa2 - best.k) > 0 then
-			prep[#prep + 1] = {
-				side = "set2",
-				kind = "alloc",
-				id = r.id,
-				name = r.name,
-				type = r.type,
-				gainForSet = r.gainForSet,
-				otherSetGain = r.otherSetGain,
-				unlocksWhen = "allocates on Set 2 using spare weapon set points; can be paired later with a Set 1 node",
-			}
-		end
-	end
-	for i = 1, math.min(limit, #prep) do baseOut.prepareMoves[i] = prep[i] end
+	baseOut.prepareMoves = weaponSwap.collectPrep(spec, best, stats1, spare1, spare2, usedInPlan, limit)
 
-	-- Total immediate point savings if applying the full `steps` plan (already includes free-slot moves).
 	local after = nodeUtil.passivePointsSpent(used, ws1 + #a1, ws2 + #a2, ws3)
-	baseOut.moveToSet1 = rows1
-	baseOut.moveToSet2 = rows2
-	baseOut.steps = steps
-	baseOut.pointsAfter = after
-	baseOut.pointsFreed = spentBefore - after
-	if baseOut.pointsFreed == 0 and #freeSteps == 0 then
+	baseOut.moveToSet1, baseOut.moveToSet2, baseOut.steps = rows1, rows2, steps
+	baseOut.pointsAfter, baseOut.pointsFreed = after, spentBefore - after
+	if baseOut.pointsFreed == 0 and #baseOut.freeSlots.steps == 0 then
 		if #best.defBlocked > 0 then
-			baseOut.reason = #best.defBlocked .. " candidate node(s) were blocked by keep_defences; retry with keep_defences: false to inspect trade-offs"
+			baseOut.reason = #best.defBlocked .. " candidate(s) blocked by keep_defences; retry with keep_defences: false"
 		elseif #best.trBlocked > 0 then
-			baseOut.reason = #best.trBlocked .. " candidate node(s) were blocked by allow_tradeoff: false; retry with allow_tradeoff: true to inspect trade-offs"
+			baseOut.reason = #best.trBlocked .. " candidate(s) blocked by allow_tradeoff: false; retry with allow_tradeoff: true"
 		else
 			baseOut.reason = "no safe Set 1 / Set 2 node pair found to free passive points"
 		end
 	end
-	if #steps > 0 or #freeSteps > 0 then
-		baseOut.warning = "Call checkpoint before applying steps (full plan, already includes freeSlots moves) or freeSlots.steps (lagging-set only) with dealloc_node and alloc_node(weapon_set: 1 or 2). Assign set2Group to weapon set 2 if you want separate Set 2 passives active only for that skill."
+	if #steps > 0 or #baseOut.freeSlots.steps > 0 then
+		baseOut.warning = "Call checkpoint before applying steps (full plan) or freeSlots.steps. "
+			.. "Assign set2Group to weapon set 2 if you want separate Set 2 passives."
 	end
 	return baseOut
 end
