@@ -384,6 +384,19 @@ fn suggest_weapon_swap_v2_handles_full_set_and_reports_blocks() {
         "weapon set passive points are already fully used",
         "must not bail out when only one set is full: {res}"
     );
+    // sanity_check must also warn when only one set is full and the other has free points.
+    let sanity = call(&engine, "sanity_check", Value::Null);
+    assert!(
+        sanity["findings"].as_array().unwrap().iter().any(|f| f["id"] == "tree.weapon-set-unused"),
+        "expected tree.weapon-set-unused when only one set is full: {sanity}"
+    );
+    // Invalid set2Group values must fail loudly instead of silently falling back to auto-detect.
+    for bad in [json!("abc"), json!(0), json!(-1), json!(2.5)] {
+        assert!(
+            engine.call("suggest_weapon_swap", &json!({ "set2Group": bad })).is_err(),
+            "expected error for invalid set2Group: {bad}"
+        );
+    }
     let _ = std::fs::remove_dir_all(user_dir);
 }
 
