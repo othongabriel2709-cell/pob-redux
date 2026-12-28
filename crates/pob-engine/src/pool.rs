@@ -707,9 +707,42 @@ pub fn rebuild_tree(engine: &EngineHandle, pool: &EnginePool, opts: RebuildOptio
     };
 
     spare.call("refresh", Value::Null)?;
+    let _ = spare.call("fix_rebuild_attributes", Value::Null);
     let weapon_swap = if opts.with_weapon_swap {
         match spare.call("suggest_weapon_swap", serde_json::json!({ "keepDefences": true, "allowTradeoff": false })) {
-            Ok(r) => r.result,
+            Ok(r) => {
+                let ws = r.result;
+                if ws.get("pointsFreed").and_then(Value::as_i64).unwrap_or(0) > 0 {
+                    if let Some(steps) = ws.get("steps").and_then(Value::as_array) {
+                        let pre_swap_xml = main_xml(&spare).ok();
+                        let mut failed = false;
+                        for step in steps {
+                            let Some(id) = step.get("id").and_then(Value::as_i64) else { continue };
+                            let res = match step.get("action").and_then(Value::as_str) {
+                                Some("dealloc") => spare.call("dealloc_node", serde_json::json!({ "id": id })),
+                                Some("alloc") => {
+                                    let mode = step.get("weaponSet").and_then(Value::as_i64).unwrap_or(0);
+                                    spare.call("alloc_node", serde_json::json!({ "id": id, "weaponSet": mode }))
+                                }
+                                _ => continue,
+                            };
+                            if let Err(e) = res {
+                                log::warn!("rebuild weapon swap step failed ({e}); reverting swap on preview");
+                                failed = true;
+                                break;
+                            }
+                        }
+                        if failed {
+                            if let Some(backup) = pre_swap_xml {
+                                let _ = spare.call("load_build_xml", serde_json::json!({ "xml": backup, "name": "rebuild-preview" }));
+                            }
+                        }
+                        let _ = spare.call("refresh", Value::Null);
+                        let _ = spare.call("fix_rebuild_attributes", Value::Null);
+                    }
+                }
+                ws
+            }
             Err(e) => {
                 log::warn!("rebuild weapon swap analysis skipped: {e}");
                 Value::Null
