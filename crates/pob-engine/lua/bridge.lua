@@ -20696,6 +20696,336 @@ M.optimise_flasks = function(p)
 	}
 end
 
+local weaponSwap = {}
+
+function weaponSwap.movable(node)
+	if not node or not node.alloc or (node.allocMode or 0) ~= 0 then return false end
+	if node.ascendancyName or node.isCampaignReward or node.containJewelSocket or node.isMultipleChoiceVariant then return false end
+	local t = node.type
+	return t ~= "ClassStart" and t ~= "AscendClassStart" and t ~= "Keystone" and t ~= "Socket"
+end
+
+function weaponSwap.groupRole(group)
+	if not group or group.enabled == false or group.mercenary or group.source or group.sourceItem or group.sourceNode then return nil end
+	local tab = build.skillsTab
+	if tab:IsSocketGroupWeaponSetLocked(group) then return nil end
+	local activeList = group.displaySkillList or {}
+	local active = activeList[group.mainActiveSkill or 1] or activeList[1]
+	local types = active and active.skillTypes
+	if types then
+		if types[SkillType.AppliesCurse] then return "curse", 1 end
+		if types[SkillType.Mark] then return "mark", 1 end
+		if types[SkillType.Warcry] then return "warcry", 2 end
+		if types[SkillType.SummonsTotem] or types[SkillType.TotemCastsAlone] then return "totem", 2 end
+	end
+	local gem = group.gemList and group.gemList[1]
+	local gd = gem and gem.gemData
+	local press = gd and gemUtil.gemPressClass(gd, active) or nil
+	if press == "active" then return "secondary", 3 end
+	return nil
+end
+
+function weaponSwap.candidates(mainIdx, explicitIdx)
+	local list = build.skillsTab and build.skillsTab.socketGroupList or {}
+	if explicitIdx then
+		local g = list[explicitIdx]
+		if not g or g.enabled == false then error("socket group " .. tostring(explicitIdx) .. " is not enabled", 0) end
+		if explicitIdx == mainIdx then error("set2_group must differ from the main skill group", 0) end
+		if not calcsSelection.usableIn(g, 2) then error("socket group " .. tostring(explicitIdx) .. " cannot be used in weapon set 2", 0) end
+		local role = weaponSwap.groupRole(g) or "secondary"
+		local name = g.label and g.label ~= "" and g.label or (g.gemList and g.gemList[1] and g.gemList[1].nameSpec) or ("Group " .. explicitIdx)
+		return { { index = explicitIdx, group = g, role = role, skill = name, prio = 1 } }
+	end
+	local out = {}
+	for i, g in ipairs(list) do
+		if i ~= mainIdx and calcsSelection.usableIn(g, 2) then
+			local role, prio = weaponSwap.groupRole(g)
+			if role then
+				local name = g.label and g.label ~= "" and g.label or (g.gemList and g.gemList[1] and g.gemList[1].nameSpec) or ("Group " .. i)
+				out[#out + 1] = { index = i, group = g, role = role, skill = name, prio = prio }
+			end
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.prio ~= b.prio then return a.prio < b.prio end
+		return a.index < b.index
+	end)
+	while #out > 4 do out[#out] = nil end
+	return out
+end
+
+function weaponSwap.hasCandidate(mainIdx)
+	return #weaponSwap.candidates(mainIdx) > 0
+end
+
+local function swapDps(o)
+	local d = math.max(o.CombinedDPS or 0, o.TotalDPS or 0, o.AverageDamage or 0)
+	if o.Minion then
+		d = math.max(d, o.Minion.CombinedDPS or 0, o.Minion.TotalDPS or 0, o.Minion.AverageDamage or 0)
+	end
+	return d
+end
+
+local function swapEffectScore(o, role)
+	local d = swapDps(o)
+	if role == "curse" or role == "mark" or role == "warcry" then
+		-- Curse/mark/warcry often have zero sheet DPS; also track generic buff/duration/area scaling.
+		local eff = (o.DurationMod or 1) + (o.AreaOfEffectMod or 1)
+		if o.CurseEffectMod then eff = eff + o.CurseEffectMod end
+		return d, eff
+	end
+	return d, 0
+end
+
+local function swapDefenceDelta(base, o)
+	local delta = {}
+	local bad = false
+	for _, k in ipairs({ "Life", "EnergyShield", "TotalEHP" }) do
+		local d = (tonumber(o[k]) or 0) - (tonumber(base[k]) or 0)
+		if d < -1e-3 then
+			delta[k] = math.floor(d * 100 + 0.5) / 100
+			bad = true
+		end
+	end
+	for _, k in ipairs({ "FireResist", "ColdResist", "LightningResist", "ChaosResist" }) do
+		local d = (tonumber(o[k]) or 0) - (tonumber(base[k]) or 0)
+		if d < -1e-3 then
+			delta[k] = math.floor(d * 100 + 0.5) / 100
+			bad = true
+		end
+	end
+	for _, a in ipairs({ "Str", "Dex", "Int" }) do
+		local bHave, bNeed = tonumber(base[a]) or 0, tonumber(base["Req" .. a]) or 0
+		local oHave, oNeed = tonumber(o[a]) or 0, tonumber(o["Req" .. a]) or 0
+		if bHave >= bNeed and oHave < oNeed then
+			delta[a .. "Short"] = math.floor((oNeed - oHave) * 100 + 0.5) / 100
+			bad = true
+		end
+	end
+	return bad, delta
+end
+
+-- Runs calcFunc({ removeNodes }) for a single socket group without touching the live build state.
+function weaponSwap.evalGroup(groupIdx, role, nodes)
+	local origMain = build.mainSocketGroup
+	local origSkillNum = build.calcsTab and build.calcsTab.input and build.calcsTab.input.skill_number
+	local origModFlag = build.modFlag
+	local base, stats = nil, {}
+	local ok, err = pcall(function()
+		build.mainSocketGroup = groupIdx
+		if build.calcsTab and build.calcsTab.input then
+			build.calcsTab.input.skill_number = groupIdx
+		end
+		local calcFunc, calcBase = build.calcsTab.calcs.getMiscCalculator(build)
+		base = calcBase or withoutFullDPS(calcFunc, {}, false)
+		local baseDps, baseEff = swapEffectScore(base, role)
+		for _, node in ipairs(nodes) do
+			local out = withoutFullDPS(calcFunc, { removeNodes = { [node] = true } }, false)
+			local outDps, outEff = swapEffectScore(out, role)
+			local dpsLoss = baseDps > 1e-6 and ((baseDps - outDps) / baseDps) or 0
+			local effLoss = baseEff > 1e-6 and ((baseEff - outEff) / baseEff) or 0
+			local defBad, defDelta = swapDefenceDelta(base, out)
+			stats[node.id] = {
+				loss = math.max(0, dpsLoss) + math.max(0, effLoss),
+				dpsLoss = math.max(0, dpsLoss),
+				defBad = defBad,
+				defDelta = defDelta,
+			}
+		end
+	end)
+	build.mainSocketGroup = origMain
+	if build.calcsTab and build.calcsTab.input then
+		build.calcsTab.input.skill_number = origSkillNum
+	end
+	build.modFlag = origModFlag
+	if not ok then error(err, 0) end
+	return stats
+end
+
+-- Topologically peel nodes into a single weapon set so dealloc (leaf-first) and alloc (root-first) stay valid.
+local function peelSet(candidates, allowedMap, mode)
+	local picked, order = {}, {}
+	local changed = true
+	while changed do
+		changed = false
+		for _, id in ipairs(candidates) do
+			if not picked[id] and allowedMap[id] then
+				local n = build.spec.nodes[id]
+				local okDep = true
+				for _, dep in ipairs(n.depends or {}) do
+					if dep ~= n and dep.alloc and not picked[dep.id] then
+						okDep = false
+						break
+					end
+				end
+				if okDep then
+					local hasLink = false
+					for _, adj in ipairs(n.linked or {}) do
+						if adj.alloc and (adj.allocMode == 0 or adj.allocMode == mode) and not picked[adj.id] then
+							hasLink = true
+							break
+						end
+					end
+					-- A node whose only link is another peeled node in the same set attaches once that parent allocates.
+					if not hasLink then
+						for _, adj in ipairs(n.linked or {}) do
+							if picked[adj.id] then hasLink = true break end
+						end
+					end
+					if hasLink then
+						picked[id] = true
+						order[#order + 1] = id
+						changed = true
+					end
+				end
+			end
+		end
+	end
+	return order
+end
+
+M.suggest_weapon_swap = function(p)
+	ensureBuild()
+	if not IS_POE2 then error("weapon set passives are only supported in Path of Exile 2", 0) end
+	p = p or {}
+	local spec = build.spec
+	local mainOut = build.calcsTab and build.calcsTab.mainOutput or {}
+	local used, _, _, _, ws1, ws2, ws3 = countAllocNodes(spec)
+	local avail = (build.maxWeaponSets or 0) + (mainOut.PassivePointsToWeaponSetPoints or 0)
+	local spare1, spare2 = math.max(0, avail - ws1), math.max(0, avail - ws2)
+	local keepDefences = p.keepDefences ~= false
+	local allowTradeoff = p.allowTradeoff == true
+	local limit = math.max(1, math.min(math.floor(tonumber(p.limit) or 12), 24))
+	local mainIdx = build.mainSocketGroup or 1
+	local mainGroup = build.skillsTab.socketGroupList[mainIdx]
+	local mainName = mainGroup and ((mainGroup.label and mainGroup.label ~= "" and mainGroup.label) or (mainGroup.gemList and mainGroup.gemList[1] and mainGroup.gemList[1].nameSpec)) or ("Group " .. mainIdx)
+	local baseOut = {
+		weaponSetPointsAvailable = avail,
+		weaponSetPointsUsed = { set1 = ws1, set2 = ws2, set3 = ws3 },
+		set1Group = { index = mainIdx, skill = mainName },
+		set2Group = null,
+		candidatesChecked = 0,
+		keepDefences = keepDefences,
+		allowTradeoff = allowTradeoff,
+		moveToSet1 = array({}),
+		moveToSet2 = array({}),
+		steps = array({}),
+		pointsBefore = nodeUtil.passivePointsSpent(used, ws1, ws2, ws3),
+		pointsAfter = nodeUtil.passivePointsSpent(used, ws1, ws2, ws3),
+		pointsFreed = 0,
+	}
+	if avail <= 0 then
+		baseOut.reason = "no weapon set passive points are available yet"
+		return baseOut
+	end
+	if spare1 == 0 or spare2 == 0 then
+		baseOut.reason = "weapon set passive points are already fully used"
+		return baseOut
+	end
+	local explicit = tonumber(p.set2Group)
+	local cands = weaponSwap.candidates(mainIdx, explicit)
+	if #cands == 0 then
+		baseOut.reason = "no secondary skill found that can run in weapon set 2"
+		return baseOut
+	end
+
+	-- Collect eligible main-tree nodes deterministically.
+	local nodeIds = {}
+	for id, n in pairs(spec.allocNodes) do
+		if weaponSwap.movable(n) then nodeIds[#nodeIds + 1] = id end
+	end
+	table.sort(nodeIds)
+	local nodes = {}
+	for i, id in ipairs(nodeIds) do nodes[i] = spec.nodes[id] end
+
+	local eps = 1e-4
+	local minRatio = 2.5
+	local stats1 = weaponSwap.evalGroup(mainIdx, weaponSwap.groupRole(mainGroup) or "secondary", nodes)
+	local best = nil
+	for _, cand in ipairs(cands) do
+		local stats2 = weaponSwap.evalGroup(cand.index, cand.role, nodes)
+		local allow1, allow2, list1, list2 = {}, {}, {}, {}
+		for _, id in ipairs(nodeIds) do
+			local s1, s2 = stats1[id], stats2[id]
+			local defOk = (not keepDefences) or (not s1.defBad and not s2.defBad)
+			if defOk then
+				local l1, l2 = s1.loss, s2.loss
+				local favours1 = l1 > eps and ((allowTradeoff and l1 > l2 * minRatio) or (not allowTradeoff and l2 <= eps))
+				local favours2 = l2 > eps and ((allowTradeoff and l2 > l1 * minRatio) or (not allowTradeoff and l1 <= eps))
+				if favours1 and not favours2 then
+					allow1[id] = true
+					list1[#list1 + 1] = id
+				elseif favours2 and not favours1 then
+					allow2[id] = true
+					list2[#list2 + 1] = id
+				end
+			end
+		end
+		local order1 = peelSet(list1, allow1, 1)
+		local order2 = peelSet(list2, allow2, 2)
+		-- Ensure peeled roots remain connected to an unmoved main-tree node (or existing set node).
+		local k = math.min(#order1, #order2, spare1, spare2, limit)
+		if not best or k > best.k or (k == best.k and cand.prio < best.cand.prio) then
+			best = { cand = cand, stats2 = stats2, order1 = order1, order2 = order2, k = k }
+		end
+	end
+
+	baseOut.candidatesChecked = #cands
+	if best and best.cand then
+		baseOut.set2Group = { index = best.cand.index, skill = best.cand.skill, role = best.cand.role }
+	end
+	if not best or best.k == 0 then
+		baseOut.reason = "no safe Set 1 / Set 2 node pair found to free passive points"
+		return baseOut
+	end
+
+	local k = best.k
+	-- Pick the last k entries (or first k peeled, guaranteed valid leaf-first removal order).
+	local function pack(order, statsPrimary, statsOther, mode)
+		local deallocOrder = {}
+		for i = 1, k do deallocOrder[i] = order[i] end
+		local rows = array({})
+		local allocOrder = {}
+		for i = k, 1, -1 do
+			local id = deallocOrder[i]
+			local n = spec.nodes[id]
+			local sp, so = statsPrimary[id], statsOther[id]
+			allocOrder[#allocOrder + 1] = id
+			local row = {
+				id = id,
+				name = n.dn or n.name or tostring(id),
+				type = n.type,
+				gainForSet = math.floor(sp.loss * 10000 + 0.5) / 10000,
+			}
+			if so.loss > eps then
+				row.otherSetLoss = math.floor(so.loss * 10000 + 0.5) / 10000
+			end
+			if sp.defBad or so.defBad then
+				row.defenceDelta = sp.defBad and sp.defDelta or so.defDelta
+			end
+			rows[#rows + 1] = row
+		end
+		return rows, deallocOrder, allocOrder
+	end
+
+	local rows1, d1, a1 = pack(best.order1, stats1, best.stats2, 1)
+	local rows2, d2, a2 = pack(best.order2, best.stats2, stats1, 2)
+	local steps = array({})
+	for _, id in ipairs(d1) do steps[#steps + 1] = { action = "dealloc", id = id } end
+	for _, id in ipairs(d2) do steps[#steps + 1] = { action = "dealloc", id = id } end
+	for _, id in ipairs(a1) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 1 } end
+	for _, id in ipairs(a2) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 2 } end
+
+	local after = nodeUtil.passivePointsSpent(used, ws1 + #a1, ws2 + #a2, ws3)
+	baseOut.moveToSet1 = rows1
+	baseOut.moveToSet2 = rows2
+	baseOut.steps = steps
+	baseOut.pointsAfter = after
+	baseOut.pointsFreed = baseOut.pointsBefore - after
+	baseOut.warning = "Call checkpoint before applying steps with dealloc_node and alloc_node(weapon_set: 1 or 2). Assign set2Group to weapon set 2 if you want separate Set 2 passives active only for that skill."
+	return baseOut
+end
+
 M._cluster = {
 	-- The fewest passives each size takes, so every notable is as cheap as it gets.
 	sizes = {
@@ -21777,6 +22107,18 @@ M.sanity_check = function()
 	if #gemErrors > 0 then
 		add("gems.errors", "high", "gems", string.format("%d gem problem(s): %s", #gemErrors, table.concat(gemErrors, "; ")),
 			"PoB does not recognise the gem's name, or a support sits where an active skill is needed. Fix the name or replace the gem.")
+	end
+
+	if IS_POE2 then
+		local _, _, _, _, ws1, ws2 = countAllocNodes(build.spec)
+		local avail = (build.maxWeaponSets or 0) + (o.PassivePointsToWeaponSetPoints or 0)
+		if avail > 0 and ws1 < avail and ws2 < avail and weaponSwap.hasCandidate(build.mainSocketGroup or 1) then
+			add("tree.weapon-set-unused", "low", "tree",
+				string.format("%d weapon set passive point(s) available per set (%d used in Set 1, %d in Set 2) while secondary skills run on the main tree",
+					avail, ws1, ws2),
+				"A passive point spent in Set 1 buys a free node in Set 2. Run suggest_weapon_swap to see which main-tree nodes can split into Set 1 and Set 2 to free points.",
+				{ "suggest_weapon_swap" })
+		end
 	end
 
 	local order = { high = 1, medium = 2, low = 3 }

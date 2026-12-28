@@ -134,6 +134,14 @@ a range; quote the range rather than one number. Compare a budget against
 passivePointsSpent, never pointsUsed: a point buys a node in either weapon set,
 so only the larger set is charged.
 
+When evaluating or optimising a PoE 2 build that has unused weapon set passive
+points and a secondary, utility, or boss skill, call suggest_weapon_swap. It is
+read-only: show the user which nodes move to Set 1 and Set 2, how many free
+points that gains, and any trade-off before asking to apply steps (with
+checkpoint) or calling tree_suggest to spend the freed points. Pass
+keep_defences: false or allow_tradeoff: true only when the user says they accept
+those trade-offs.
+
 `;
 
 const CHANGING = `## Changing a build
