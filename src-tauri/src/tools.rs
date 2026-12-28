@@ -841,6 +841,18 @@ setting for the whole tree. It applies to nodes allocated from then on, so set i
                 &[],
             ),
         ).slow(),
+        ro(
+            "suggest_anoint",
+            "Rank unallocated anointable notables by PoB calculation without changing gear or the tree. Returns each pick's `recipe`, `score`, `delta`, and the amulet's `currentAnoint`.",
+            obj(
+                json!({
+                    "aim": { "type": "string", "enum": ["balanced", "defence", "damage"], "description": "Default balanced" },
+                    "stat": prop("string", "Optional PoB stat key to rank by highest gain (e.g. CombinedDPS, TotalEHP, Life, MinionDPS)"),
+                    "limit": prop("integer", "Max results, 1 to 50 (default 15)")
+                }),
+                &[],
+            ),
+        ).slow(),
         rw(
             "set_gem_levels",
             "Lower every skill gem above the level the character's level allows to that level (tier ladder: level 40 allows level 10 gems, 58 allows 14, 90 allows 20). Imported planner builds carry max-level gems at every stage, which inflates attribute requirements and damage; call this after set_level on a levelling build. `changed` lists each gem moved.",
@@ -2565,6 +2577,14 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
             };
             read(result)
         }
+        "suggest_anoint" => read(ctx.call(
+            "suggest_anoint",
+            json!({
+                "preset": arg_str(args, "aim"),
+                "stat": arg_str(args, "stat"),
+                "limit": arg_i64(args, "limit")?,
+            }),
+        )?),
         "suggest_cluster_jewels" => read(ctx.call("suggest_cluster_jewels", json!({ "preset": arg_str(args, "aim"), "limit": arg_i64(args, "limit")? }))?),
         "list_timeless_options" => {
             let jewel = arg_str(args, "jewel");
@@ -3088,7 +3108,7 @@ mod tests {
     #[test]
     fn poe1_registry_speaks_poe1() {
         let d = defs(Game::Poe1);
-        assert_eq!(d.len(), 113, "PoE1 tool count changed");
+        assert_eq!(d.len(), 114, "PoE1 tool count changed");
         for (name, _) in POE1_TEXT {
             assert!(d.iter().any(|t| t.name == *name), "POE1_TEXT names {name}, which is not a tool");
         }
@@ -3106,7 +3126,7 @@ mod tests {
     #[test]
     fn registry_is_stable_and_measured() {
         let d = defs(Game::Poe2);
-        assert_eq!(d.len(), 104, "tool count changed");
+        assert_eq!(d.len(), 105, "tool count changed");
 
         let mut names: Vec<&str> = d.iter().map(|t| t.name).collect();
         names.sort_unstable();

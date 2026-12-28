@@ -20201,6 +20201,118 @@ M.suggest_unique_jewels = function(p)
 	return M.jewel_finish({ results = results })
 end
 
+-- Rank unallocated anointable notables by PoB's own calculation using addNodes
+-- (matches an amulet "Allocates <notable>" enchant without mutating gear).
+M.suggest_anoint = function(p)
+	ensureBuild()
+	p = p or {}
+	local t0 = GetTime()
+	local spec = build.spec
+	local preset = type(p.preset) == "string" and p.preset ~= "" and p.preset or "balanced"
+	local w = gearUtil.OPT_PRESETS[preset]
+	if not w then
+		error("unknown aim " .. tostring(preset) .. "; use balanced, defence, or damage", 0)
+	end
+	local stat = type(p.stat) == "string" and p.stat ~= "" and p.stat or nil
+	local limit = math.max(1, math.min(math.floor(tonumber(p.limit) or 15), 50))
+	local optKeys = keystone.profile()
+	local cfg = {
+		dpsStat = stat or "CombinedDPS",
+		resist = 75,
+		chaos = 0,
+		moveSpeed = 0,
+		maxEhpDrop = 100,
+		keepAttributes = true,
+		keepSpirit = IS_POE2,
+		keys = optKeys,
+		identity = identityUtil.read(optKeys),
+	}
+	local granted = build.calcsTab.mainEnv and build.calcsTab.mainEnv.grantedPassives or {}
+	local amuletSlot = build.itemsTab.slots["Amulet"]
+	local amulet = amuletSlot and amuletSlot.selItemId and amuletSlot.selItemId ~= 0 and build.itemsTab.items[amuletSlot.selItemId] or nil
+	local currentAnoint = amulet and build.itemsTab.getAnoint and strArray(build.itemsTab:getAnoint(amulet) or {}) or array({})
+	local wantFullDPS = stat ~= nil and stat:lower() == "fulldps"
+	local calcFunc = build.calcsTab:GetMiscCalculator()
+	local baseOut = wantFullDPS and calcFunc({}, true) or withoutFullDPS(calcFunc, {}, false)
+	local statName, readStat
+	if stat then
+		local minionKey = stat:match("^Minion%.(.+)$")
+		if stat:lower() == "miniondps" then
+			statName = "MinionDPS"
+			readStat = function(o) return gearUtil.optMinionDps(o) end
+		elseif wantFullDPS then
+			statName = "FullDPS"
+			readStat = function(o) return tonumber(o.FullDPS) or 0 end
+		elseif minionKey then
+			local real = type(baseOut.Minion) == "table" and resolveStatKey(baseOut.Minion, minionKey)
+			if not real or type(baseOut.Minion[real]) ~= "number" then
+				error("unknown stat " .. stat, 0)
+			end
+			statName = "Minion." .. real
+			readStat = function(o) return o.Minion and tonumber(o.Minion[real]) or 0 end
+		else
+			local real = resolveStatKey(baseOut, stat)
+			if not real or type(baseOut[real]) ~= "number" then
+				error("unknown stat " .. stat, 0)
+			end
+			statName = real
+			readStat = function(o) return tonumber(o[real]) or 0 end
+		end
+	end
+	local before = gearUtil.optHeadline(baseOut)
+	local baseScore = statName and 0 or gearUtil.optScore(before, before, w, cfg)
+	local baseStatVal = statName and readStat(baseOut) or nil
+	local rows, scanned, failed, errors = {}, 0, 0, array({})
+	for id, node in pairs(spec.tree.nodes) do
+		local specNode = spec.nodes[id]
+		if specNode and node.recipe and #node.recipe >= 1 and specNode.modKey and specNode.modKey ~= ""
+			and not spec.allocNodes[id] and not granted[id] and not nodeUtil.variantHidden(spec, specNode)
+		then
+			local ok, out = pcall(function()
+				if wantFullDPS then return calcFunc({ addNodes = { [specNode] = true } }, true) end
+				return withoutFullDPS(calcFunc, { addNodes = { [specNode] = true } }, false)
+			end)
+			if ok and out then
+				scanned = scanned + 1
+				local after = gearUtil.optHeadline(out)
+				local score = statName and (readStat(out) - baseStatVal) or (gearUtil.optScore(after, before, w, cfg) - baseScore)
+				if score > 1e-6 then
+					local row = {
+						id = id,
+						name = node.dn or node.name or tostring(id),
+						stats = strArray(node.sd or {}),
+						recipe = strArray(node.recipe),
+						score = math.floor(score * 10000 + 0.5) / 10000,
+						delta = gearUtil.optDelta(before, after),
+					}
+					if statName then row.gain = math.floor(score * 100 + 0.5) / 100 end
+					rows[#rows + 1] = row
+				end
+			else
+				failed = failed + 1
+				if #errors < 3 then errors[#errors + 1] = tostring(out) end
+			end
+		end
+	end
+	table.sort(rows, function(a, b)
+		if a.score ~= b.score then return a.score > b.score end
+		if a.name ~= b.name then return a.name < b.name end
+		return a.id < b.id
+	end)
+	local out = array({})
+	for i = 1, math.min(limit, #rows) do out[i] = rows[i] end
+	return {
+		aim = statName and null or preset,
+		stat = opt(statName),
+		currentAnoint = currentAnoint,
+		scanned = scanned,
+		failed = failed,
+		errors = errors,
+		ms = GetTime() - t0,
+		suggestions = out,
+	}
+end
+
 M._cluster = {
 	-- The fewest passives each size takes, so every notable is as cheap as it gets.
 	sizes = {
