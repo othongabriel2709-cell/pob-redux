@@ -643,6 +643,22 @@ fn defs_poe2() -> Vec<ToolDef> {
                 &[],
             ),
         ).slow(),
+        rw(
+            "rebuild_and_compare",
+            "Simulate a full passive-tree respec from scratch on an isolated copy (parallel planner), keeping class, ascendancy, campaign rewards, keystones, and socketed jewels, then compare before vs after stats, refund count, and attribute shortfalls. `with_weapon_swap` defaults to true in PoE2. `apply` is \"none\" (default, read-only), \"new_spec\", or \"replace\"; applying always creates a checkpoint first.",
+            obj(
+                json!({
+                    "stat": prop("string", "Stat to optimise (default Identity)"),
+                    "budget": prop("integer", "Passive point budget (default: current spent)"),
+                    "keep_keystones": prop("boolean", "Keep allocated keystones (default true)"),
+                    "keep_jewels": prop("boolean", "Keep socketed jewel nodes (default true)"),
+                    "with_weapon_swap": prop("boolean", "Run weapon swap analysis on rebuilt tree (default true)"),
+                    "apply": { "type": "string", "enum": ["none", "new_spec", "replace"], "description": "Default none (compare only)" },
+                    "title": prop("string", "Title for the new spec when apply is new_spec")
+                }),
+                &[],
+            ),
+        ).slow(),
         ro("node_info", "Name, type, stats, mods, allocation state, and path cost of one node. A node with options (the 1.0 multiple-choice ascendancy nodes such as Lessons in War or Threads of Chaos) lists them in `options`, each with the `effect` id and `name` that alloc_node's `option` takes, and the chosen one in `optionSelected`.", obj(json!({ "node_id": node_id() }), &["node_id"])),
         ro("node_path_cost", "How many points allocating a node would cost from the current tree, and the path PoB would take. `weaponSetPassivesMoved` counts weapon set passives on a main tree path that would move into the main tree; they are in the path and the cost. Does not allocate.", obj(json!({ "node_id": node_id(), "weapon_set": prop("integer", "0 = main tree (default), 1/2/3 = weapon set") }), &["node_id"])),
         ro(
@@ -1154,6 +1170,12 @@ const POE1_TEXT: &[(&str, &str)] = &[
 fn adapt_for_poe1(defs: &mut Vec<ToolDef>) {
     // No attribute nodes or weapon set passives in the PoE1 tree.
     defs.retain(|d| d.name != "set_attribute_choice" && d.name != "suggest_weapon_swap");
+    if let Some(d) = defs.iter_mut().find(|d| d.name == "rebuild_and_compare") {
+        d.description = "Simulate a full passive-tree respec from scratch on an isolated copy (parallel planner), keeping class, ascendancy, campaign rewards, keystones, and socketed jewels, then compare before vs after stats, refund count, and attribute shortfalls. `apply` is \"none\" (default, read-only), \"new_spec\", or \"replace\"; applying always creates a checkpoint first.".into();
+        if let Some(p) = d.schema.get_mut("properties").and_then(Value::as_object_mut) {
+            p.remove("with_weapon_swap");
+        }
+    }
     defs.push(ToolDef {
         name: "suggest_cluster_jewels",
         description: "Suggest cluster jewels for the empty cluster jewel sockets the tree can reach. For each size it tries the enchants whose notables score best: the jewel is socketed, its notables allocated and PoB scores the build, which is then put back. Each suggestion carries `base`, `enchant` (and `alsoEnchants` that score the same), `notables`, `socket`, `points` (including the path to a socket not yet allocated), `delta`, `score`, `perPoint` and `raw` item text. Ranked by gain per point. Nothing is changed; apply one with apply_cluster_jewel. Takes a few seconds.".into(),
@@ -2531,6 +2553,50 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &JsonObject) -> Resu
                 }),
             )?)
         }
+        "rebuild_and_compare" => {
+            let stat = arg_str(args, "stat").unwrap_or_else(|| "Identity".into());
+            let budget = match arg_i64(args, "budget")? {
+                Some(b) => Some(u32::try_from(b).ok().filter(|&v| v >= 1).ok_or_else(|| ToolError::Invalid("budget must be a positive integer".into()))?),
+                None => None,
+            };
+            let apply = arg_str(args, "apply").unwrap_or_else(|| "none".into());
+            if !matches!(apply.as_str(), "none" | "new_spec" | "replace") {
+                return Err(ToolError::Invalid("apply must be 'none', 'new_spec', or 'replace'".into()));
+            }
+            let with_weapon_swap = ctx.game() == Game::Poe2 && arg_bool(args, "with_weapon_swap").unwrap_or(true);
+            let mut result = pob_engine::pool::rebuild_tree(
+                &ctx.engine(),
+                &ctx.pool(),
+                pob_engine::pool::RebuildOptions {
+                    stat,
+                    budget,
+                    keep_keystones: arg_bool(args, "keep_keystones").unwrap_or(true),
+                    keep_jewels: arg_bool(args, "keep_jewels").unwrap_or(true),
+                    with_weapon_swap,
+                },
+            )
+            .map_err(|e| ToolError::Failed(clean_error(&e.to_string())))?;
+            if apply == "new_spec" || apply == "replace" {
+                let final_nodes = result.get("finalNodes").cloned().unwrap_or_else(|| json!([]));
+                let ckpt = ctx.call("checkpoint", json!({ "label": format!("Before rebuild_and_compare ({apply})") }))?;
+                let tree = ctx.call(
+                    "apply_rebuild",
+                    json!({ "mode": apply.as_str(), "title": arg_str(args, "title"), "finalNodes": final_nodes }),
+                )?;
+                if let Some(m) = result.as_object_mut() {
+                    m.remove("finalNodes");
+                    m.insert("applied".into(), json!(apply));
+                    m.insert("checkpoint".into(), ckpt.get("label").cloned().unwrap_or(Value::Null));
+                    m.insert("activeSpec".into(), tree.get("activeSpec").cloned().unwrap_or(Value::Null));
+                }
+                stats(result)
+            } else {
+                if let Some(m) = result.as_object_mut() {
+                    m.remove("finalNodes");
+                }
+                read(result)
+            }
+        }
         "tree_undo" => {
             let state = ctx.call("tree_undo", Value::Null)?;
             stats(tree_summary(state))
@@ -3218,7 +3284,7 @@ mod tests {
     #[test]
     fn poe1_registry_speaks_poe1() {
         let d = defs(Game::Poe1);
-        assert_eq!(d.len(), 116, "PoE1 tool count changed");
+        assert_eq!(d.len(), 117, "PoE1 tool count changed");
         for (name, _) in POE1_TEXT {
             assert!(d.iter().any(|t| t.name == *name), "POE1_TEXT names {name}, which is not a tool");
         }
@@ -3236,7 +3302,7 @@ mod tests {
     #[test]
     fn registry_is_stable_and_measured() {
         let d = defs(Game::Poe2);
-        assert_eq!(d.len(), 108, "tool count changed");
+        assert_eq!(d.len(), 109, "tool count changed");
 
         let mut names: Vec<&str> = d.iter().map(|t| t.name).collect();
         names.sort_unstable();
@@ -3258,7 +3324,7 @@ mod tests {
         // the prompt. This is a tripwire for runaway growth, not a budget.
         let bytes = serde_json::to_string(&d).unwrap().len();
         println!("tool registry: {} tools, {} bytes serialized (~{} tokens)", d.len(), bytes, bytes / 4);
-        assert!(bytes < 80_500, "registry grew to {bytes} bytes; check what was added");
+        assert!(bytes < 82_000, "registry grew to {bytes} bytes; check what was added");
     }
 
     #[test]

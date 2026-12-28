@@ -144,6 +144,12 @@ blockedByDefences/blockedByTradeoff samples before asking to apply steps
 (with checkpoint). Pass keep_defences: false or allow_tradeoff: true only when
 the user accepts those trade-offs.
 
+When the user asks for a deep tree optimisation or full respec instead of
+small tweaks, call rebuild_and_compare (default apply: none, with_weapon_swap:
+true in PoE 2). Show the before/after stats, refund count, and any attribute
+shortfalls first; only call again with apply: new_spec or replace after the
+user approves (a checkpoint is created automatically before applying).
+
 `;
 
 const CHANGING = `## Changing a build
