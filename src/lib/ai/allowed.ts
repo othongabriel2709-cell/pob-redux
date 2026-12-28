@@ -50,6 +50,8 @@ export const ALLOWED = new Set([
   "suggest_unique_jewels",
   "suggest_cluster_jewels",
   "suggest_anoint",
+  "suggest_rare_jewels",
+  "optimise_flasks",
   "list_timeless_options",
   "search_timeless_seeds",
   "get_mercenary",
