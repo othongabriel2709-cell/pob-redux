@@ -144,8 +144,9 @@ blockedByDefences/blockedByTradeoff samples before asking to apply steps
 (with checkpoint). Pass keep_defences: false or allow_tradeoff: true only when
 the user accepts those trade-offs.
 
-When the user asks for a deep tree optimisation or full respec instead of
-small tweaks, call rebuild_and_compare (default apply: none, with_weapon_swap:
+When the user asks to rebuild, rework, redo, respec, or deeply optimise the
+passive tree (even without naming the tool), call rebuild_and_compare first
+instead of tweaking nodes one by one (default apply: none, with_weapon_swap:
 true in PoE 2). Omit budget for a fair comparison against the currently spent
 points unless the user asks to spend unallocated points. Note that apply: none
 runs on an isolated copy (the visible tree does not clear). Show before/after

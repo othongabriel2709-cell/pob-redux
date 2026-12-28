@@ -44,7 +44,7 @@ get_items / get_skills / get_config; get_calcs reads the Calcs tab with PoB's br
 character survives, read the five ...MaximumHitTaken stats and get_calcs (section \"Maximum Hit\", row \"Maximum \
 Hit Taken\"), and check get_config for the enemy and for defences it leaves off, such as charges. Explore the passive tree with search_tree, node_info and \
 node_path_cost; tree_suggest scores every reachable node for one stat (use `Identity` to balance DPS and defence without breaking keystone invariants) and returns the best unallocated \
-ones per point plus the weakest allocated ones. To reach a notable, find it with search_tree, then path_plan \
+ones per point plus the weakest allocated ones. For a full respec or rebuilding/reworking the passive tree from scratch, call rebuild_and_compare (compares read-only on an isolated copy first). To reach a notable, find it with search_tree, then path_plan \
 for a route — it takes an objective (defence, damage, speed, attributes, or a stat substring) and a max_extra \
 point budget, so \"path to X optimising for defence\" is one call — and alloc_path to take it. Most of this \
 tree is attribute nodes, so call set_attribute_choice (1 Str, 2 Dex, 3 Int) before pathing when the user \
@@ -93,7 +93,7 @@ largest hit the character survives, read the five ...MaximumHitTaken stats and g
 row \"Maximum Hit Taken\"), and check get_config for the enemy and for defences it leaves off, such as charges or a \
 flask's effect. Explore the passive tree with search_tree, node_info and \
 node_path_cost; tree_suggest scores every reachable node for one stat (use `Identity` to balance DPS and defence without breaking keystone invariants) and returns the best unallocated \
-ones per point plus the weakest allocated ones. To reach a notable, find it with search_tree, then path_plan \
+ones per point plus the weakest allocated ones. For a full respec or rebuilding/reworking the passive tree from scratch, call rebuild_and_compare (compares read-only on an isolated copy first). To reach a notable, find it with search_tree, then path_plan \
 for a route — it takes an objective (defence, damage, speed, attributes, or a stat substring) and a max_extra \
 point budget, so \"path to X optimising for defence\" is one call — and alloc_path to take it. A mastery needs \
 an effect: node_info lists them, and alloc_node takes the chosen one as `effect`. Change the build with \
@@ -128,6 +128,7 @@ Every number comes from Path of Building's calculation engine, and changes appea
 Use path_plan (objective: defence, damage, speed, attributes, or a stat substring; max_extra budget) and alloc_path to route to notables; \
 call set_attribute_choice (1 Str, 2 Dex, 3 Int) before pathing when the user wants a specific travel attribute. \
 Pass `weapon_set` (0 main tree, 1/2/3 weapon set passives) to tree_suggest, path_plan, node_path_cost, alloc_node or alloc_path — evaluate weapon sets separately when optimising; call suggest_weapon_swap when evaluating builds with unused weapon set points. \
+Call rebuild_and_compare whenever the user asks to rebuild, rework, redo, respec, or deeply optimise the passive tree from scratch. \
 For shopping with weighted_trade_link, ask for league and per-slot price cap with currency if unclear, and return one search per item. \
 Manage alternate trees, gear sets, skill sets and whole loadouts with the _spec, _item_set, _skill_set and _loadout tools.";
 
@@ -136,6 +137,7 @@ Every number comes from Path of Building's calculation engine, and changes appea
 Use path_plan (objective: defence, damage, speed, attributes, or a stat substring; max_extra budget) and alloc_path to route to notables; \
 a mastery needs an effect from node_info passed to alloc_node as `effect`. \
 For cluster jewels, call suggest_cluster_jewels and apply_cluster_jewel. \
+Call rebuild_and_compare whenever the user asks to rebuild, rework, redo, respec, or deeply optimise the passive tree from scratch. \
 For shopping with weighted_trade_link, ask for league and per-slot price cap with currency if unclear, and return one search per item. \
 Manage alternate trees, gear sets, skill sets and whole loadouts with the _spec, _item_set, _skill_set and _loadout tools.";
 
@@ -645,7 +647,7 @@ fn defs_poe2() -> Vec<ToolDef> {
         ).slow(),
         rw(
             "rebuild_and_compare",
-            "Simulate a full passive-tree respec from scratch on an isolated copy (parallel planner), keeping class, ascendancy, campaign rewards, keystones, and socketed jewels, then compare before vs after stats, refund count, and attribute shortfalls. `with_weapon_swap` defaults to true in PoE2. `apply` is \"none\" (default, read-only), \"new_spec\", or \"replace\"; applying always creates a checkpoint first.",
+            "Rebuild, rework, redo, respec, or optimise the passive tree from scratch on an isolated copy (parallel planner), keeping class, ascendancy, campaign rewards, keystones, and socketed jewels, then compare before vs after stats, refund count, and attribute shortfalls. `with_weapon_swap` defaults to true in PoE2. `apply` is \"none\" (default, read-only), \"new_spec\", or \"replace\"; applying always creates a checkpoint first.",
             obj(
                 json!({
                     "stat": prop("string", "Stat to optimise (default Identity)"),
