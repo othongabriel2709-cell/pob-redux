@@ -42,6 +42,7 @@ const intents: [string, string][] = [
   ["improve my gear", "optimise_gear"],
   ["which unique jewel should I use", "suggest_unique_jewels"],
   ["best passive nodes for life", "tree_suggest"],
+  ["rebuild and optimise my passive tree from scratch", "rebuild_and_compare"],
   ["list the gems I could socket", "list_gems"],
   ["what supports work with this skill", "list_valid_supports"],
   ["craft a rare ring", "craft_rare"],
