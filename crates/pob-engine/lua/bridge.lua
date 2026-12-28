@@ -21099,24 +21099,25 @@ function weaponSwap.packRange(spec, order, startIdx, count, statsPrimary, statsO
 	return rows, deallocOrder, allocOrder
 end
 
-function weaponSwap.buildSteps(d1, d2, a1, a2, fa1List, fa2List, fa1Count, fa2Count)
+function weaponSwap.buildSteps(ctx)
 	local steps = array({})
-	for _, id in ipairs(d1) do steps[#steps + 1] = { action = "dealloc", id = id } end
-	for _, id in ipairs(d2) do steps[#steps + 1] = { action = "dealloc", id = id } end
-	for _, id in ipairs(a1) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 1 } end
-	for _, id in ipairs(a2) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 2 } end
-	for i = 1, fa1Count do steps[#steps + 1] = { action = "alloc", id = fa1List[i].id, weaponSet = 1 } end
-	for i = 1, fa2Count do steps[#steps + 1] = { action = "alloc", id = fa2List[i].id, weaponSet = 2 } end
+	for _, id in ipairs(ctx.d1) do steps[#steps + 1] = { action = "dealloc", id = id } end
+	for _, id in ipairs(ctx.d2) do steps[#steps + 1] = { action = "dealloc", id = id } end
+	for _, id in ipairs(ctx.a1) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 1 } end
+	for _, id in ipairs(ctx.a2) do steps[#steps + 1] = { action = "alloc", id = id, weaponSet = 2 } end
+	for i = 1, ctx.fa1Count do steps[#steps + 1] = { action = "alloc", id = ctx.fa1List[i].id, weaponSet = 1 } end
+	for i = 1, ctx.fa2Count do steps[#steps + 1] = { action = "alloc", id = ctx.fa2List[i].id, weaponSet = 2 } end
 	return steps
 end
 
-function weaponSwap.collectPrep(spec, best, stats1, spare1, spare2, usedInPlan, limit)
+function weaponSwap.collectPrep(ctx)
+	local spec, best, usedInPlan = ctx.spec, ctx.best, ctx.usedInPlan
 	local prep = {}
 	local sides = {
-		{ mode = 1, order = best.order1, start = best.fm1 + best.k + 1, sp = stats1, so = best.stats2,
-		  fa = best.freeAlloc1, faStart = best.fa1 + 1, rem = spare1 - best.fm1 - best.k, remAlloc = spare1 - best.fm1 - best.fa1 - best.k },
-		{ mode = 2, order = best.order2, start = best.fm2 + best.k + 1, sp = best.stats2, so = stats1,
-		  fa = best.freeAlloc2, faStart = best.fa2 + 1, rem = spare2 - best.fm2 - best.k, remAlloc = spare2 - best.fm2 - best.fa2 - best.k },
+		{ mode = 1, order = best.order1, start = best.fm1 + best.k + 1, sp = ctx.stats1, so = best.stats2,
+		  fa = best.freeAlloc1, faStart = best.fa1 + 1, rem = ctx.spare1 - best.fm1 - best.k, remAlloc = ctx.spare1 - best.fm1 - best.fa1 - best.k },
+		{ mode = 2, order = best.order2, start = best.fm2 + best.k + 1, sp = best.stats2, so = ctx.stats1,
+		  fa = best.freeAlloc2, faStart = best.fa2 + 1, rem = ctx.spare2 - best.fm2 - best.k, remAlloc = ctx.spare2 - best.fm2 - best.fa2 - best.k },
 	}
 	for _, s in ipairs(sides) do
 		local other = s.mode == 1 and 2 or 1
@@ -21162,7 +21163,7 @@ function weaponSwap.collectPrep(spec, best, stats1, spare1, spare2, usedInPlan, 
 	end
 	table.sort(prep, weaponSwap.byGainThenId)
 	local out = array({})
-	for i = 1, math.min(limit, #prep) do out[i] = prep[i] end
+	for i = 1, math.min(ctx.limit, #prep) do out[i] = prep[i] end
 	return out
 end
 
@@ -21181,7 +21182,8 @@ M.suggest_weapon_swap = function(p)
 	local allowTradeoff = p.allowTradeoff == true
 	local limit = math.max(1, math.min(math.floor(tonumber(p.limit) or 12), 24))
 	local mainIdx = build.mainSocketGroup or 1
-	local mainGroup = build.skillsTab.socketGroupList[mainIdx]
+	local groupList = build.skillsTab and build.skillsTab.socketGroupList or {}
+	local mainGroup = groupList[mainIdx]
 	local mainName = mainGroup and ((mainGroup.label and mainGroup.label ~= "" and mainGroup.label)
 		or (mainGroup.gemList and mainGroup.gemList[1] and mainGroup.gemList[1].nameSpec))
 		or ("Group " .. mainIdx)
@@ -21215,7 +21217,15 @@ M.suggest_weapon_swap = function(p)
 		baseOut.reason = "weapon set passive points are already fully used"
 		return baseOut
 	end
-	local cands = weaponSwap.candidates(mainIdx, tonumber(p.set2Group))
+	local explicit = nil
+	if p.set2Group ~= nil then
+		local n = tonumber(p.set2Group)
+		if not n or math.floor(n) ~= n or n < 1 then
+			error("set2_group must be a positive integer", 0)
+		end
+		explicit = n
+	end
+	local cands = weaponSwap.candidates(mainIdx, explicit)
 	if #cands == 0 then
 		baseOut.reason = "no secondary skill found that can run in weapon set 2"
 		return baseOut
@@ -21286,20 +21296,28 @@ M.suggest_weapon_swap = function(p)
 	for i = 1, best.fa1 do local r = best.freeAlloc1[i]; r.pointsCost = 0; baseOut.freeSlots.set1[#baseOut.freeSlots.set1 + 1] = r end
 	for _, r in ipairs(fRows2) do r.kind, r.side, r.pointsSaved = "move", "set2", 1; baseOut.freeSlots.set2[#baseOut.freeSlots.set2 + 1] = r end
 	for i = 1, best.fa2 do local r = best.freeAlloc2[i]; r.pointsCost = 0; baseOut.freeSlots.set2[#baseOut.freeSlots.set2 + 1] = r end
-	baseOut.freeSlots.steps = weaponSwap.buildSteps(fd1, fd2, faOrder1, faOrder2, best.freeAlloc1, best.freeAlloc2, best.fa1, best.fa2)
+	baseOut.freeSlots.steps = weaponSwap.buildSteps({
+		d1 = fd1, d2 = fd2, a1 = faOrder1, a2 = faOrder2,
+		fa1List = best.freeAlloc1, fa2List = best.freeAlloc2, fa1Count = best.fa1, fa2Count = best.fa2,
+	})
 
 	local rows1 = weaponSwap.packRange(spec, best.order1, best.fm1 + 1, best.k, stats1, best.stats2)
 	local rows2 = weaponSwap.packRange(spec, best.order2, best.fm2 + 1, best.k, best.stats2, stats1)
 	local _, d1, a1 = weaponSwap.packRange(spec, best.order1, 1, best.fm1 + best.k, stats1, best.stats2)
 	local _, d2, a2 = weaponSwap.packRange(spec, best.order2, 1, best.fm2 + best.k, best.stats2, stats1)
-	local steps = weaponSwap.buildSteps(d1, d2, a1, a2, best.freeAlloc1, best.freeAlloc2, best.fa1, best.fa2)
+	local steps = weaponSwap.buildSteps({
+		d1 = d1, d2 = d2, a1 = a1, a2 = a2,
+		fa1List = best.freeAlloc1, fa2List = best.freeAlloc2, fa1Count = best.fa1, fa2Count = best.fa2,
+	})
 
 	local usedInPlan = {}
 	for _, id in ipairs(d1) do usedInPlan[id] = true end
 	for _, id in ipairs(d2) do usedInPlan[id] = true end
 	for i = 1, best.fa1 do usedInPlan[best.freeAlloc1[i].id] = true end
 	for i = 1, best.fa2 do usedInPlan[best.freeAlloc2[i].id] = true end
-	baseOut.prepareMoves = weaponSwap.collectPrep(spec, best, stats1, spare1, spare2, usedInPlan, limit)
+	baseOut.prepareMoves = weaponSwap.collectPrep({
+		spec = spec, best = best, stats1 = stats1, spare1 = spare1, spare2 = spare2, usedInPlan = usedInPlan, limit = limit,
+	})
 
 	local after = nodeUtil.passivePointsSpent(used, ws1 + #a1, ws2 + #a2, ws3)
 	baseOut.moveToSet1, baseOut.moveToSet2, baseOut.steps = rows1, rows2, steps
@@ -22406,7 +22424,7 @@ M.sanity_check = function()
 	if IS_POE2 then
 		local _, _, _, _, ws1, ws2 = countAllocNodes(build.spec)
 		local avail = (build.maxWeaponSets or 0) + (o.PassivePointsToWeaponSetPoints or 0)
-		if avail > 0 and ws1 < avail and ws2 < avail and weaponSwap.hasCandidate(build.mainSocketGroup or 1) then
+		if avail > 0 and (ws1 < avail or ws2 < avail) and weaponSwap.hasCandidate(build.mainSocketGroup or 1) then
 			add("tree.weapon-set-unused", "low", "tree",
 				string.format("%d weapon set passive point(s) available per set (%d used in Set 1, %d in Set 2) while secondary skills run on the main tree",
 					avail, ws1, ws2),
