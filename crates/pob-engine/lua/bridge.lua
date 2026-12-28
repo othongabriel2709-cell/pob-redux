@@ -20517,6 +20517,210 @@ M.suggest_weapon_swap = function(p)
 	return baseOut
 end
 
+local rebuildUtil = {}
+
+function rebuildUtil.snapshot(spec)
+	local used, _, _, _, ws1, ws2, ws3 = countAllocNodes(spec)
+	local allocIds = {}
+	for id in pairs(spec.allocNodes) do
+		local n = spec.nodes[id]
+		if n and n.type ~= "ClassStart" and n.type ~= "AscendClassStart" then
+			allocIds[#allocIds + 1] = id
+		end
+	end
+	table.sort(allocIds)
+	return nodeUtil.passivePointsSpent(used, ws1, ws2, ws3), allocIds, { set1 = ws1, set2 = ws2, set3 = ws3 }
+end
+
+function rebuildUtil.collectKept(spec, keepKeystones, keepJewels)
+	local asc, keystones, jewels = {}, {}, {}
+	local socketMap = spec.jewels or {}
+	for id, n in pairs(spec.allocNodes) do
+		if n.ascendancyName and n.type ~= "AscendClassStart" then
+			asc[#asc + 1] = id
+		elseif keepKeystones and n.type == "Keystone" then
+			keystones[#keystones + 1] = id
+		elseif keepJewels and (n.type == "Socket" or n.containJewelSocket) and socketMap[id] and socketMap[id] ~= 0 then
+			jewels[#jewels + 1] = id
+		end
+	end
+	table.sort(asc)
+	table.sort(keystones)
+	table.sort(jewels)
+	return asc, keystones, jewels
+end
+
+M.rebuild_snapshot = function()
+	ensureBuild()
+	local spec = build.spec
+	local spent, allocIds, ws = rebuildUtil.snapshot(spec)
+	local o = build.calcsTab and build.calcsTab.mainOutput or {}
+	return {
+		spent = spent,
+		stats = gearUtil.optHeadline(o),
+		allocIds = allocIds,
+		weaponSetUsed = ws,
+	}
+end
+
+-- Resets the tree (keeping ClassStart, AscendClassStart, campaign rewards, ascendancy,
+-- and optionally keystones and socketed jewels). Run on a disposable spare engine!
+M.prepare_rebuild = function(p)
+	ensureBuild()
+	p = p or {}
+	local spec = build.spec
+	local keepKeystones = p.keepKeystones ~= false
+	local keepJewels = p.keepJewels ~= false
+	local beforeSpent = rebuildUtil.snapshot(spec)
+	local targetBudget = beforeSpent
+	if p.budget ~= nil then
+		local b = tonumber(p.budget)
+		if not b or math.floor(b) ~= b or b < 1 then
+			error("budget must be a positive integer", 0)
+		end
+		targetBudget = b
+	end
+	local asc, keystones, jewels = rebuildUtil.collectKept(spec, keepKeystones, keepJewels)
+	local savedMasteries = {}
+	if spec.masterySelections then
+		for k, v in pairs(spec.masterySelections) do savedMasteries[k] = v end
+	end
+	spec:ResetNodes(true)
+	for _, id in ipairs(asc) do
+		local n = spec.nodes[id]
+		if n then
+			n.alloc = true
+			spec.allocNodes[id] = n
+		end
+	end
+	spec:BuildAllDependsAndPaths()
+	for _, id in ipairs(keystones) do
+		local n = spec.nodes[id]
+		if n and not n.alloc then spec:AllocNode(n) end
+	end
+	for _, id in ipairs(jewels) do
+		local n = spec.nodes[id]
+		if n and not n.alloc then spec:AllocNode(n) end
+	end
+	if spec.masterySelections then
+		for id, eff in pairs(savedMasteries) do
+			if spec.allocNodes[id] then spec.masterySelections[id] = eff end
+		end
+	end
+	spec:BuildAllDependsAndPaths()
+	refresh()
+	local keptSpent = rebuildUtil.snapshot(spec)
+	return {
+		budget = targetBudget,
+		keptSpent = keptSpent,
+		remainingBudget = math.max(0, targetBudget - keptSpent),
+		keptNodes = {
+			ascendancy = asc,
+			keystones = keystones,
+			jewels = jewels,
+		},
+	}
+end
+
+M.compare_rebuild = function(p)
+	ensureBuild()
+	p = p or {}
+	local before = p.before or {}
+	local spec = build.spec
+	local afterSpent, afterIds, ws = rebuildUtil.snapshot(spec)
+	local o = build.calcsTab and build.calcsTab.mainOutput or {}
+	local afterStats = gearUtil.optHeadline(o)
+	local beforeStats = before.stats or {}
+	local beforeSet, afterSet = {}, {}
+	for _, id in ipairs(before.allocIds or {}) do beforeSet[id] = true end
+	for _, id in ipairs(afterIds) do afterSet[id] = true end
+	local removed, added, finalNodes = array({}), array({}), array({})
+	for _, id in ipairs(before.allocIds or {}) do
+		if not afterSet[id] then removed[#removed + 1] = id end
+	end
+	for _, id in ipairs(afterIds) do
+		local n = spec.nodes[id]
+		if not beforeSet[id] then added[#added + 1] = id end
+		finalNodes[#finalNodes + 1] = { id = id, weaponSet = (n and n.allocMode) or 0 }
+	end
+	local shortfalls = array({})
+	for _, a in ipairs({ "Str", "Dex", "Int" }) do
+		local have, need = tonumber(o[a]) or 0, tonumber(o["Req" .. a]) or 0
+		if have < need then
+			shortfalls[#shortfalls + 1] = { stat = a, have = have, required = need, short = need - have }
+		end
+	end
+	return {
+		pointsBefore = before.spent or 0,
+		pointsAfter = afterSpent,
+		weaponSetUsedAfter = ws,
+		refundCount = #removed,
+		nodesRemoved = removed,
+		nodesAdded = added,
+		before = beforeStats,
+		after = afterStats,
+		delta = gearUtil.optDelta(beforeStats, afterStats),
+		attributeShortfalls = shortfalls,
+		finalNodes = finalNodes,
+	}
+end
+
+-- Apply a rebuild result to the main engine (caller must checkpoint first!).
+M.apply_rebuild = function(p)
+	ensureBuild()
+	p = p or {}
+	local mode = p.mode or "new_spec"
+	if mode ~= "new_spec" and mode ~= "replace" then
+		error("apply mode must be 'new_spec' or 'replace'", 0)
+	end
+	local nodes = p.finalNodes or {}
+	local origXml = build:SaveDB("rebuild-rollback")
+	local ok, err = pcall(function()
+		if mode == "new_spec" then
+			local src = build.treeTab.specList[build.treeTab.activeSpec]
+			local title = (type(p.title) == "string" and p.title ~= "") and p.title or (plannerUtil.bare(src and src.title) .. " (Rebuilt)")
+			setUtil.newTree({ title = title }, "copy", title)
+		end
+		local spec = build.spec
+		spec:ResetNodes(true)
+		-- Main-tree nodes first so weapon-set nodes always attach to valid parents.
+		for _, entry in ipairs(nodes) do
+			local ws = tonumber(entry.weaponSet) or 0
+			if ws == 0 then
+				local n = spec.nodes[entry.id]
+				if n and not n.alloc then
+					n.alloc = true
+					spec.allocNodes[entry.id] = n
+				end
+			end
+		end
+		spec:BuildAllDependsAndPaths()
+		for _, entry in ipairs(nodes) do
+			local ws = tonumber(entry.weaponSet) or 0
+			if ws > 0 then
+				local n = spec.nodes[entry.id]
+				if n and not n.alloc then
+					spec:AllocNode(n, nil, false)
+					if n.alloc then n.allocMode = ws end
+				end
+			end
+		end
+		spec:BuildAllDependsAndPaths()
+		spec:AddUndoState()
+		build.modFlag = true
+		refresh()
+	end)
+	if not ok then
+		local doc = common.xml.ParseXML(origXml)
+		if doc and doc[1] then
+			build:LoadDB(origXml, build.buildName or "build")
+			refresh()
+		end
+		error("apply_rebuild failed: " .. tostring(err), 0)
+	end
+	return M.get_tree_state()
+end
+
 M._cluster = {
 	-- The fewest passives each size takes, so every notable is as cheap as it gets.
 	sizes = {

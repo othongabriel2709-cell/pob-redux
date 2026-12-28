@@ -662,3 +662,72 @@ pub fn plan_points(engine: &EngineHandle, pool: &EnginePool, stat: &str, budget:
         "ms": t0.elapsed().as_secs_f64() * 1000.0,
     }))
 }
+
+pub struct RebuildOptions {
+    pub stat: String,
+    pub budget: Option<u32>,
+    pub keep_keystones: bool,
+    pub keep_jewels: bool,
+    pub with_weapon_swap: bool,
+}
+
+/// Reset and rebuild a build's passive tree on a disposable spare engine using
+/// the parallel `plan_points` planner, leaving the main engine untouched.
+pub fn rebuild_tree(engine: &EngineHandle, pool: &EnginePool, opts: RebuildOptions) -> Result<Value> {
+    let t0 = Instant::now();
+    let xml = main_xml(engine)?;
+    let before = engine.call("rebuild_snapshot", Value::Null)?.result;
+
+    let spare = pool.spare();
+    spare.call("load_build_xml", serde_json::json!({ "xml": xml, "name": "rebuild-preview" }))?;
+    let prep = spare
+        .call(
+            "prepare_rebuild",
+            serde_json::json!({
+                "budget": opts.budget,
+                "keepKeystones": opts.keep_keystones,
+                "keepJewels": opts.keep_jewels,
+            }),
+        )?
+        .result;
+    let remaining = prep.get("remainingBudget").and_then(Value::as_u64).unwrap_or(0) as u32;
+
+    let plan = if remaining > 0 {
+        let p = plan_points(&spare, pool, &opts.stat, remaining)?;
+        if let Some(picks) = p.get("picks").and_then(Value::as_array) {
+            for pick in picks {
+                if let Some(id) = pick.get("id").and_then(Value::as_f64).map(|f| f as i64) {
+                    spare.call("plan_alloc", serde_json::json!({ "id": id }))?;
+                }
+            }
+        }
+        p
+    } else {
+        serde_json::json!({ "stat": opts.stat, "budget": 0, "spent": 0, "picks": [] })
+    };
+
+    spare.call("refresh", Value::Null)?;
+    let weapon_swap = if opts.with_weapon_swap {
+        match spare.call("suggest_weapon_swap", serde_json::json!({ "keepDefences": true, "allowTradeoff": false })) {
+            Ok(r) => r.result,
+            Err(e) => {
+                log::warn!("rebuild weapon swap analysis skipped: {e}");
+                Value::Null
+            }
+        }
+    } else {
+        Value::Null
+    };
+
+    let mut cmp = spare.call("compare_rebuild", serde_json::json!({ "before": before }))?.result;
+    if let Some(m) = cmp.as_object_mut() {
+        m.insert("stat".into(), serde_json::json!(opts.stat));
+        m.insert("budget".into(), prep.get("budget").cloned().unwrap_or(Value::Null));
+        m.insert("keptNodes".into(), prep.get("keptNodes").cloned().unwrap_or(Value::Null));
+        m.insert("keptSpent".into(), prep.get("keptSpent").cloned().unwrap_or(Value::Null));
+        m.insert("picks".into(), plan.get("picks").cloned().unwrap_or_else(|| serde_json::json!([])));
+        m.insert("weaponSwap".into(), weapon_swap);
+        m.insert("ms".into(), serde_json::json!(t0.elapsed().as_secs_f64() * 1000.0));
+    }
+    Ok(cmp)
+}
