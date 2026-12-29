@@ -8,6 +8,7 @@
 //! Everything PoB computes is therefore computed by PoB itself; this crate only
 //! marshals data in and out.
 
+pub mod architect;
 mod cache;
 mod engine;
 mod native;

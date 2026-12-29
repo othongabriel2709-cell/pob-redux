@@ -28,7 +28,7 @@ import { decider } from "$lib/state/decide.svelte";
 import { game } from "$lib/state/game.svelte";
 
 export type GearAim = "balanced" | "defence" | "damage" | "custom";
-export type OptimiseTab = "gear" | "skills" | "tree";
+export type OptimiseTab = "gear" | "skills" | "tree" | "architect";
 
 const PRESET_WEIGHTS: Record<Exclude<GearAim, "custom">, { dps: number; life: number; ehp: number }> = {
   balanced: { dps: 1, life: 1, ehp: 1 },

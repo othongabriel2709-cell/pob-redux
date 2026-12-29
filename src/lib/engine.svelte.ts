@@ -259,6 +259,84 @@ export function gemDpsParallel(groupIndex: number): Promise<{ result: unknown; e
   return invoke<{ result: unknown; elapsed_ms: number }>("gem_dps_parallel", { groupIndex });
 }
 
+export interface ArchitectMetrics {
+  combinedDps: number;
+  totalEhp: number;
+  maxHitPhys: number;
+  evasion: number;
+  energyShield: number;
+  armour: number;
+  life: number;
+  mana: number;
+  spirit: number;
+  moveSpeed: number;
+  fireResist: number;
+  coldResist: number;
+  lightningResist: number;
+  chaosResist: number;
+  strVal: number;
+  dexVal: number;
+  intVal: number;
+  attrDeficitStr: number;
+  attrDeficitDex: number;
+  attrDeficitInt: number;
+}
+
+export interface ArchitectDelta {
+  combinedDps: number;
+  totalEhp: number;
+  maxHitPhys: number;
+  evasion: number;
+  energyShield: number;
+  life: number;
+  mana: number;
+  moveSpeed: number;
+}
+
+export interface ArchitectBranch {
+  id: string;
+  label: string;
+  summary: string;
+  stat: string;
+  xml: string;
+  finalNodes: { id: number; weaponSet: number }[];
+  metrics: ArchitectMetrics;
+  delta: ArchitectDelta;
+  refundCount: number;
+  pointsUsed: number;
+  swapPointsFreed: number;
+  anointRecommendation: string | null;
+  flaskChanges: string[];
+  supportChanges: string[];
+  warnings: string[];
+  score: number;
+}
+
+export interface ArchitectRound {
+  round: number;
+  baseline: ArchitectMetrics;
+  branches: ArchitectBranch[];
+  ms: number;
+}
+
+export function architectRound(params: {
+  round: 1 | 2;
+  seedXml?: string;
+  keepKeystones?: boolean;
+  keepJewels?: boolean;
+  budget?: number;
+}): Promise<{ result: ArchitectRound; elapsed_ms: number }> {
+  return invoke<{ result: ArchitectRound; elapsed_ms: number }>("architect_round", params);
+}
+
+export function architectApply(params: {
+  xml: string;
+  finalNodes: { id: number; weaponSet: number }[];
+  mode: "new_spec" | "replace";
+}): Promise<{ result: unknown; elapsed_ms: number }> {
+  return invoke<{ result: unknown; elapsed_ms: number }>("architect_apply", params);
+}
+
 /** The site of a share link the app can read, or null. */
 export async function buildLinkSite(url: string): Promise<string | null> {
   if (MOBALYTICS_BUILD.test(url.trim())) return "Mobalytics";

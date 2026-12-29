@@ -16,6 +16,7 @@
   import { optimise as opt, type OptimiseTab } from "$lib/state/optimise.svelte";
   import { stripPobText } from "$lib/pobtext";
   import BuySimilarDialog from "$lib/components/BuySimilarDialog.svelte";
+  import BuildArchitectPanel from "$lib/components/BuildArchitectPanel.svelte";
   import { m } from "$lib/paraglide/messages";
   import { gameLocale } from "$lib/state/game-locale.svelte";
   import { gemErrorText, groupLabel, optimiserNote, optimiserReason, unsupportedText, utilitySupportText } from "$lib/engine-text";
@@ -223,6 +224,7 @@
     { id: "gear", label: m.opt_gear(), count: opt.result ? opt.result.proposals.length : null },
     { id: "skills", label: m.opt_skills(), count: opt.skillResult ? opt.skillResult.swaps.length : null },
     { id: "tree", label: m.opt_tree(), count: opt.plan ? opt.plan.picks.length : null },
+    ...(game.isPoe2 ? [{ id: "architect" as const, label: m.architect_tab(), count: null }] : []),
   ]);
 
   const gearVerdictLabel = (v: string) =>
@@ -800,6 +802,8 @@
           </div>
         {/if}
       </div>
+    {:else if tab === "architect" && game.isPoe2}
+      <BuildArchitectPanel />
     {:else}
       <div class="pane scroll-hint" {@attach scrollHint} {@attach keepScroll(scrollKey("optimise:tree"))}>
         <div class="controls">

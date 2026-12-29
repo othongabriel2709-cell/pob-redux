@@ -328,6 +328,65 @@ async fn gem_dps_parallel(state: State<'_, AppState>, group_index: u32) -> Resul
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn architect_round(
+    state: State<'_, AppState>,
+    round: u8,
+    seed_xml: Option<String>,
+    keep_keystones: Option<bool>,
+    keep_jewels: Option<bool>,
+    budget: Option<u32>,
+) -> Result<CallResult, String> {
+    let (game, engine, pool, _) = state.runtime();
+    if game != crate::game::Game::Poe2 {
+        return Err("Build Architect is only supported in Path of Exile 2".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let t0 = std::time::Instant::now();
+        let res = match round {
+            1 => pob_engine::architect::run_round_1(
+                &engine,
+                &pool,
+                pob_engine::architect::ArchitectRoundOptions {
+                    keep_keystones,
+                    keep_jewels,
+                    budget: budget.map(|b| b.clamp(1, 160)),
+                },
+            ),
+            2 => {
+                let xml = seed_xml.ok_or_else(|| "seedXml is required for round 2".to_string())?;
+                pob_engine::architect::run_round_2(&engine, &pool, &xml)
+            }
+            _ => return Err("round must be 1 or 2".into()),
+        }
+        .map_err(|e| e.to_string())?;
+        let result = serde_json::to_value(res).map_err(|e| e.to_string())?;
+        Ok(CallResult { result, elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0 })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn architect_apply(
+    state: State<'_, AppState>,
+    xml: String,
+    final_nodes: Vec<Value>,
+    mode: String,
+) -> Result<CallResult, String> {
+    let (game, engine, _, _) = state.runtime();
+    if game != crate::game::Game::Poe2 {
+        return Err("Build Architect is only supported in Path of Exile 2".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let t0 = std::time::Instant::now();
+        let result = pob_engine::architect::apply_branch(&engine, &xml, &final_nodes, &mode).map_err(|e| e.to_string())?;
+        Ok(CallResult { result, elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0 })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[derive(Serialize)]
 struct CallResult {
     result: Value,
@@ -1640,6 +1699,8 @@ pub fn run() {
             power_scan_parallel,
             plan_points_parallel,
             gem_dps_parallel,
+            architect_round,
+            architect_apply,
             app_paths,
             set_builds_dir,
             gpu::gpu_status,

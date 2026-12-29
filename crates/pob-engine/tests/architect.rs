@@ -1,0 +1,105 @@
+use std::path::PathBuf;
+
+use pob_engine::architect::{apply_branch, run_round_1, run_round_2, ArchitectRoundOptions};
+use pob_engine::{EngineConfig, EngineHandle, EnginePool};
+use serde_json::{json, Value};
+
+fn boot(game: &str) -> Option<(EngineHandle, EnginePool, PathBuf)> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../src-tauri/resources").join(game);
+    if !root.join("Launch.lua").is_file() {
+        eprintln!("skipping {game}: no PoB data (run pob-sync)");
+        return None;
+    }
+    let user_dir = std::env::temp_dir().join(format!("pob-architect-{game}-{}", std::process::id()));
+    let cfg = EngineConfig { pob_root: root, user_dir: user_dir.clone(), cache_dir: None, data_dir: None };
+    let engine = EngineHandle::spawn(cfg.clone());
+    engine.wait_ready().expect("boot");
+    let pool = EnginePool::new(cfg, 2);
+    Some((engine, pool, user_dir))
+}
+
+#[test]
+fn architect_rounds_run_purely_and_apply_safely_in_poe2() {
+    let Some((engine, pool, user_dir)) = boot("pob") else { return };
+    engine.call("new_build", json!({ "name": "Architect Test", "class": "Ranger", "ascendancy": "Deadeye" })).unwrap();
+    engine.call("set_level", json!({ "level": 30 })).unwrap();
+    engine
+        .call(
+            "equip_item_raw",
+            json!({ "slot": "Weapon 1", "text": "Rarity: Rare\nTest Bow\nCrude Bow\nImplicits: 0\nAdds 12 to 20 Physical Damage" }),
+        )
+        .unwrap();
+    let g1 = engine.call("add_socket_group", json!({})).unwrap().result["groupIndex"].as_u64().unwrap();
+    engine.call("add_gem", json!({ "groupIndex": g1, "nameSpec": "Ice Shot" })).unwrap();
+    engine.call("set_main_skill", json!({ "index": g1 })).unwrap();
+
+    let xml_before = engine.call("save_build_xml", Value::Null).unwrap().result["xml"].as_str().unwrap().to_string();
+    let cfg_before = engine.call("get_config", Value::Null).unwrap().result;
+
+    let r1 = run_round_1(
+        &engine,
+        &pool,
+        ArchitectRoundOptions { keep_keystones: Some(true), keep_jewels: Some(true), budget: Some(25) },
+    )
+    .expect("round 1");
+    assert_eq!(r1.round, 1);
+    assert_eq!(r1.branches.len(), 3);
+    assert_eq!(
+        r1.branches.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+        vec!["dps", "identity", "ehp"]
+    );
+    for b in &r1.branches {
+        assert!(!b.xml.is_empty());
+        assert!(b.score.is_finite(), "score must be finite for {}", b.id);
+        assert!(b.metrics.life >= 0.0 && b.metrics.combined_dps.is_finite());
+    }
+
+    // Open build must stay untouched after Round 1.
+    let xml_after_r1 = engine.call("save_build_xml", Value::Null).unwrap().result["xml"].as_str().unwrap().to_string();
+    assert_eq!(xml_after_r1, xml_before, "round 1 must not mutate the open build");
+
+    let r2 = run_round_2(&engine, &pool, &r1.branches[1].xml).expect("round 2");
+    assert_eq!(r2.round, 2);
+    assert_eq!(r2.branches.len(), 3);
+    assert_eq!(
+        r2.branches.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+        vec!["swap_aggressive", "swap_safe_anoint", "skills_flasks"]
+    );
+    for b in &r2.branches {
+        assert!(!b.xml.is_empty());
+        assert!(b.score.is_finite(), "round 2 score must be finite for {}", b.id);
+    }
+
+    // Config must remain untouched (no PoB-warrior mutations).
+    let cfg_after = engine.call("get_config", Value::Null).unwrap().result;
+    assert_eq!(cfg_after, cfg_before, "architect must not alter build config");
+
+    // Invalid apply mode must fail explicitly.
+    let chosen = &r2.branches[1];
+    assert!(apply_branch(&engine, &chosen.xml, &chosen.final_nodes, "invalid").is_err());
+
+    // Apply in new_spec mode creates a parallel spec without wiping the original spec.
+    apply_branch(&engine, &chosen.xml, &chosen.final_nodes, "new_spec").expect("apply new_spec");
+    let specs = engine.call("list_specs", Value::Null).unwrap().result;
+    assert!(specs["specs"].as_array().unwrap().len() >= 2, "expected new_spec to add a spec tab");
+
+    // Apply in replace mode succeeds and leaves a valid build open.
+    apply_branch(&engine, &chosen.xml, &chosen.final_nodes, "replace").expect("apply replace");
+    let after_replace = engine.call("get_stats", json!({ "fields": ["Life", "CombinedDPS"] })).unwrap().result;
+    assert!(after_replace["Life"].as_f64().unwrap_or(0.0) > 0.0 || after_replace["stats"]["Life"].as_f64().unwrap_or(0.0) > 0.0);
+
+    let _ = std::fs::remove_dir_all(user_dir);
+}
+
+#[test]
+fn architect_rejects_poe1() {
+    let Some((engine, pool, user_dir)) = boot("pob1") else { return };
+    engine.call("new_build", json!({ "name": "PoE1 Architect Check" })).unwrap();
+    let res = run_round_1(
+        &engine,
+        &pool,
+        ArchitectRoundOptions { keep_keystones: None, keep_jewels: None, budget: Some(15) },
+    );
+    assert!(res.is_err(), "architect must reject PoE1 builds");
+    let _ = std::fs::remove_dir_all(user_dir);
+}
