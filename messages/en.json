@@ -3575,6 +3575,7 @@
   "architect_min_chaos": "Chaos res %",
   "architect_start": "Generate 3 branches",
   "architect_restart": "Restart",
+  "architect_rerun_r2": "Rerun round 2",
   "architect_back": "Back",
   "architect_running": "Calculating…",
   "architect_running_r1": "Evolving 3 directions from your connected tree (DPS, Identity, Survivability)…",

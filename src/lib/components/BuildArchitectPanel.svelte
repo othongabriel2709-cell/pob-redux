@@ -157,6 +157,9 @@
       </label>
       {#if round2}
         <button class="btn sm ghost" disabled={running || applying} onclick={backToRound1}>{m.architect_back()}</button>
+        {#if chosenR1}
+          <button class="btn sm ghost" disabled={running || applying} onclick={() => chosenR1 && pickRound1(chosenR1)}>{m.architect_rerun_r2()}</button>
+        {/if}
       {/if}
       {#if activeRound}
         <button class="btn sm ghost" disabled={running || applying} onclick={explainWithAi}>{m.architect_explain_ai()}</button>
@@ -217,8 +220,10 @@
               <button class="btn sm primary" disabled={running || applying} onclick={() => pickRound1(branch)}>{m.architect_pick_branch()}</button>
               <button class="btn sm ghost" disabled={running || applying} onclick={() => applyBranch(branch, "new_spec")}>{m.architect_apply_spec()}</button>
             {:else}
-              <button class="btn sm primary" disabled={running || applying} onclick={() => applyBranch(branch, "new_spec")}>{m.architect_apply_spec()}</button>
-              <button class="btn sm ghost" disabled={running || applying} onclick={() => applyBranch(branch, "replace")}>{m.architect_apply_replace()}</button>
+              <button class="btn sm primary" disabled={running || applying} onclick={() => applyBranch(branch, "replace")}>{m.architect_apply_replace()}</button>
+              {#if !branch.anointRecommendation && !branch.flaskChanges.length && !branch.supportChanges.length}
+                <button class="btn sm ghost" disabled={running || applying} onclick={() => applyBranch(branch, "new_spec")}>{m.architect_apply_spec()}</button>
+              {/if}
             {/if}
           </footer>
         </article>

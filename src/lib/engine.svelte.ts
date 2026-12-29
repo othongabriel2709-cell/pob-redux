@@ -299,7 +299,7 @@ export interface ArchitectBranch {
   summary: string;
   stat: string;
   xml: string;
-  finalNodes: { id: number; weaponSet: number }[];
+  finalNodes: { id: number; weaponSet: number; attr?: number; option?: number }[];
   metrics: ArchitectMetrics;
   delta: ArchitectDelta;
   refundCount: number;
@@ -333,7 +333,7 @@ export function architectRound(params: {
 
 export function architectApply(params: {
   xml: string;
-  finalNodes: { id: number; weaponSet: number }[];
+  finalNodes: { id: number; weaponSet: number; attr?: number; option?: number }[];
   mode: "new_spec" | "replace";
 }): Promise<{ result: unknown; elapsed_ms: number }> {
   return invoke<{ result: unknown; elapsed_ms: number }>("architect_apply", params);

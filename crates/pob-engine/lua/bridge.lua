@@ -21592,9 +21592,15 @@ end
 function rebuildUtil.nodeEntry(spec, id)
 	local n = spec.nodes[id]
 	local entry = { id = id, weaponSet = (n and n.allocMode) or 0 }
-	if IS_POE2 and n and n.isAttribute and n.dn then
-		local idx = spec:GetAttributeIndexForNodeId(id, n.dn)
-		if idx and idx > 0 then entry.attr = idx end
+	if IS_POE2 and n then
+		if n.isAttribute and n.dn then
+			local idx = spec:GetAttributeIndexForNodeId(id, n.dn)
+			if idx and idx > 0 then entry.attr = idx end
+		end
+		if n.isMultipleChoiceVariant then
+			local ov = spec.hashOverrides and spec.hashOverrides[id]
+			if ov and ov.variantEffectId then entry.option = ov.variantEffectId end
+		end
 	end
 	return entry
 end
@@ -21779,6 +21785,12 @@ M.architect_prune_weakest = function(p)
 			end
 		end
 		if not bestNode or bestScore < -5 then break end
+		if bestNode.isAttribute and spec.hashOverrides then
+			spec.hashOverrides[bestNode.id] = nil
+			if spec.nodes[bestNode.id] and spec.tree.nodes[bestNode.id] then
+				spec:ReplaceNode(spec.nodes[bestNode.id], spec.tree.nodes[bestNode.id])
+			end
+		end
 		spec:DeallocNode(bestNode)
 		spec:BuildAllDependsAndPaths()
 		refresh()
@@ -21789,14 +21801,99 @@ M.architect_prune_weakest = function(p)
 	return { removed = removed, freed = #removed }
 end
 
--- Switch PoE2 travel attribute nodes from surplus stats to satisfy item/gem requirements.
+-- Fill blank PoE2 travel attribute nodes (`+` with no chosen Str/Dex/Int) and
+-- switch surplus attribute nodes to satisfy item/gem requirements.
 M.fix_rebuild_attributes = function()
 	ensureBuild()
-	if not IS_POE2 then return { switched = 0 } end
+	if not IS_POE2 then return { filled = 0, switched = 0 } end
 	local spec = build.spec
 	local names = { Str = "Strength", Dex = "Dexterity", Int = "Intelligence" }
 	local keys = { "Str", "Dex", "Int" }
-	local switched = 0
+	local filled, switched = 0, 0
+
+	-- Step 1: pick a valid attribute for every blank allocated `+` node.
+	local blanks = {}
+	for id, n in pairs(spec.allocNodes) do
+		if n.isAttribute and n.dn ~= "Strength" and n.dn ~= "Dexterity" and n.dn ~= "Intelligence" then
+			blanks[#blanks + 1] = id
+		end
+	end
+	table.sort(blanks)
+
+	local bestDefaultKey = nil
+	local function pickDefaultKey(o)
+		if bestDefaultKey then return bestDefaultKey end
+		local baseDps = math.max(1, tonumber(o.CombinedDPS) or tonumber(o.TotalDPS) or 1)
+		local baseEhp = math.max(1, tonumber(o.TotalEHP) or 1)
+		local bestKey, bestScore = nil, -math.huge
+		local calcFunc = build.calcsTab and build.calcsTab:GetMiscCalculator()
+		if calcFunc and #blanks > 0 then
+			local probeId = blanks[1]
+			local prevOv = spec.hashOverrides and spec.hashOverrides[probeId]
+			for _, k in ipairs(keys) do
+				local idx = spec:GetAttributeIndexForNodeId(probeId, names[k])
+				if idx and idx > 0 then
+					spec:SwitchAttributeNode(probeId, idx)
+					spec:BuildAllDependsAndPaths()
+					local ok, out = pcall(withoutFullDPS, calcFunc, {}, false)
+					if spec.hashOverrides then spec.hashOverrides[probeId] = prevOv end
+					if spec.nodes[probeId] then
+						spec:ReplaceNode(spec.nodes[probeId], prevOv or spec.tree.nodes[probeId])
+					end
+					spec:BuildAllDependsAndPaths()
+					if ok and out then
+						local dps = math.max(1, tonumber(out.CombinedDPS) or tonumber(out.TotalDPS) or 1)
+						local ehp = math.max(1, tonumber(out.TotalEHP) or 1)
+						local sc = 0.55 * math.log(dps / baseDps) + 0.45 * math.log(ehp / baseEhp)
+						if sc > bestScore + 1e-6 then bestScore, bestKey = sc, k end
+					end
+				end
+			end
+		end
+		if not bestKey or math.abs(bestScore) < 1e-4 then
+			-- Tie-breaker: follow the build's highest current attribute (natural identity).
+			local topVal = -1
+			for _, k in ipairs(keys) do
+				local v = tonumber(o[k]) or 0
+				if v > topVal then topVal, bestKey = v, k end
+			end
+		end
+		bestDefaultKey = bestKey or "Str"
+		return bestDefaultKey
+	end
+
+	-- Track current deficits locally so we only need a single refresh after filling all blanks.
+	local curOut = build.calcsTab and build.calcsTab.mainOutput or {}
+	local curShort = {
+		Str = math.max(0, (tonumber(curOut.ReqStr) or 0) - (tonumber(curOut.Str) or 0)),
+		Dex = math.max(0, (tonumber(curOut.ReqDex) or 0) - (tonumber(curOut.Dex) or 0)),
+		Int = math.max(0, (tonumber(curOut.ReqInt) or 0) - (tonumber(curOut.Int) or 0)),
+	}
+	for _, id in ipairs(blanks) do
+		local needKey, maxShort = nil, 0
+		for _, k in ipairs(keys) do
+			if curShort[k] > maxShort then needKey, maxShort = k, curShort[k] end
+		end
+		local chosenKey = needKey or pickDefaultKey(curOut)
+		local idx = spec:GetAttributeIndexForNodeId(id, names[chosenKey])
+		if not (idx and idx > 0) then
+			for _, k in ipairs(keys) do
+				idx = spec:GetAttributeIndexForNodeId(id, names[k])
+				if idx and idx > 0 then chosenKey = k break end
+			end
+		end
+		if idx and idx > 0 then
+			spec:SwitchAttributeNode(id, idx)
+			filled = filled + 1
+			curShort[chosenKey] = math.max(0, curShort[chosenKey] - 5)
+		end
+	end
+	if filled > 0 then
+		spec:BuildAllDependsAndPaths()
+		refresh()
+	end
+
+	-- Step 2: switch existing surplus attribute donors for any remaining deficits.
 	for _ = 1, 40 do
 		local o = build.calcsTab and build.calcsTab.mainOutput or {}
 		local needKey, maxShort = nil, 0
@@ -21829,7 +21926,7 @@ M.fix_rebuild_attributes = function()
 		spec:BuildAllDependsAndPaths()
 		refresh()
 	end
-	return { switched = switched }
+	return { filled = filled, switched = switched }
 end
 
 M.compare_rebuild = function(p)
@@ -21892,34 +21989,40 @@ M.apply_rebuild = function(p)
 		end
 		local spec = build.spec
 		spec:ResetNodes(true)
-		-- Main-tree nodes first so weapon-set nodes always attach to valid parents.
-		for _, entry in ipairs(nodes) do
-			local ws = tonumber(entry.weaponSet) or 0
-			if ws == 0 then
-				local n = spec.nodes[entry.id]
-				if n and not n.alloc then
-					n.alloc = true
-					spec.allocNodes[entry.id] = n
+		-- Remove stale attribute overrides for nodes no longer allocated.
+		local keepSet = {}
+		for _, entry in ipairs(nodes) do keepSet[entry.id] = true end
+		if IS_POE2 and spec.hashOverrides then
+			for id, ov in pairs(spec.hashOverrides) do
+				if ov and ov.isAttribute and not keepSet[id] and not (spec.allocNodes[id] and spec.allocNodes[id].isCampaignReward) then
+					spec.hashOverrides[id] = nil
+					if spec.nodes[id] and spec.tree.nodes[id] then
+						spec:ReplaceNode(spec.nodes[id], spec.tree.nodes[id])
+					end
 				end
 			end
 		end
-		spec:BuildAllDependsAndPaths()
+		-- Allocate main-tree and weapon-set nodes directly so ID order never shifts weapon-set topology.
 		for _, entry in ipairs(nodes) do
 			local ws = tonumber(entry.weaponSet) or 0
-			if ws > 0 then
-				local n = spec.nodes[entry.id]
-				if n and not n.alloc then
-					spec:AllocNode(n, nil, false)
-					if n.alloc then n.allocMode = ws end
-				end
+			local n = spec.nodes[entry.id]
+			if n and not n.alloc then
+				n.alloc = true
+				n.allocMode = ws
+				spec.allocNodes[entry.id] = n
 			end
 		end
 		spec:BuildAllDependsAndPaths()
 		if IS_POE2 then
 			for _, entry in ipairs(nodes) do
-				local attr = tonumber(entry.attr)
-				if attr and attr > 0 and spec.allocNodes[entry.id] then
-					spec:SwitchAttributeNode(entry.id, attr)
+				if spec.allocNodes[entry.id] then
+					local attr = tonumber(entry.attr)
+					if attr and attr > 0 then
+						spec:SwitchAttributeNode(entry.id, attr)
+					end
+					if entry.option ~= nil then
+						spec:SwitchVariantNode(entry.id, entry.option)
+					end
 				end
 			end
 			spec:BuildAllDependsAndPaths()

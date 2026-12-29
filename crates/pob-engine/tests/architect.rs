@@ -32,6 +32,12 @@ fn architect_rounds_run_purely_and_apply_safely_in_poe2() {
     let g1 = engine.call("add_socket_group", json!({})).unwrap().result["groupIndex"].as_u64().unwrap();
     engine.call("add_gem", json!({ "groupIndex": g1, "nameSpec": "Ice Shot" })).unwrap();
     engine.call("set_main_skill", json!({ "index": g1 })).unwrap();
+    engine
+        .call(
+            "equip_item_raw",
+            json!({ "slot": "Amulet", "text": "Rarity: Rare\nTest Amulet\nJade Amulet\nImplicits: 1\n+15 to Dexterity\n+40 to maximum Life" }),
+        )
+        .unwrap();
 
     let xml_before = engine.call("save_build_xml", Value::Null).unwrap().result["xml"].as_str().unwrap().to_string();
     let cfg_before = engine.call("get_config", Value::Null).unwrap().result;
@@ -80,6 +86,38 @@ fn architect_rounds_run_purely_and_apply_safely_in_poe2() {
     for b in &r2.branches {
         assert!(!b.xml.is_empty());
         assert!(b.score.is_finite(), "round 2 score must be finite for {}", b.id);
+        assert!(
+            !b.support_changes.iter().any(|s| s.contains("? -> ?")),
+            "branch {} emitted malformed support swap {:?}",
+            b.id,
+            b.support_changes
+        );
+        if !b.final_nodes.is_empty() {
+            assert!(b.points_used > 0 || r2.branches[0].points_used == 0, "round 2 {} points_used must reflect real tree points", b.id);
+        }
+    }
+    // Anoint recommendation must exist and actually be applied to the amulet XML.
+    let rec = r2.branches[1]
+        .anoint_recommendation
+        .as_deref()
+        .expect("expected anoint recommendation when an amulet is equipped");
+    let name = rec.split(" (").next().unwrap_or(rec);
+    assert!(
+        r2.branches[1].xml.contains(&format!("Allocates {name}")),
+        "expected anoint 'Allocates {name}' to be applied in XML"
+    );
+    // Flask/charm proposals must actually be equipped in the branch XML (not read-only).
+    if !r2.branches[2].flask_changes.is_empty() {
+        assert_ne!(
+            r2.branches[2].xml, r1.branches[1].xml,
+            "flask/charm branch XML should change when upgrades were applied"
+        );
+    }
+    // No blank unchosen travel attribute nodes after fill pass in apply_rebuild.
+    for entry in &r1.branches[0].final_nodes {
+        if entry.get("attr").is_some() {
+            assert!(entry.get("attr").and_then(Value::as_u64).unwrap_or(0) > 0);
+        }
     }
 
     // Custom chaos resistance target: requiring 75% chaos on a low-chaos build emits a warning and lowers score.
@@ -115,6 +153,17 @@ fn architect_rounds_run_purely_and_apply_safely_in_poe2() {
     apply_branch(&engine, &chosen.xml, &chosen.final_nodes, "replace").expect("apply replace");
     let after_replace = engine.call("get_stats", json!({ "fields": ["Life", "CombinedDPS"] })).unwrap().result;
     assert!(after_replace["Life"].as_f64().unwrap_or(0.0) > 0.0 || after_replace["stats"]["Life"].as_f64().unwrap_or(0.0) > 0.0);
+
+    // Without an amulet equipped, Round 2 B must not emit an anoint recommendation.
+    engine.call("new_build", json!({ "name": "No Amulet Check", "class": "Ranger", "ascendancy": "Deadeye" })).unwrap();
+    engine.call("set_level", json!({ "level": 30 })).unwrap();
+    let no_amulet_xml = engine.call("save_build_xml", Value::Null).unwrap().result["xml"].as_str().unwrap().to_string();
+    let r2_no_am = run_round_2(&engine, &pool, &no_amulet_xml).expect("r2 no amulet");
+    assert!(
+        r2_no_am.branches[1].anoint_recommendation.is_none(),
+        "did not expect anoint recommendation without amulet, got {:?}",
+        r2_no_am.branches[1].anoint_recommendation
+    );
 
     let _ = std::fs::remove_dir_all(user_dir);
 }

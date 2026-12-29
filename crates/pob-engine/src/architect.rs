@@ -329,6 +329,74 @@ fn current_final_nodes(engine: &EngineHandle) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+fn tree_points_used(engine: &EngineHandle) -> u64 {
+    engine
+        .call("get_tree_state", Value::Null)
+        .ok()
+        .and_then(|r| r.result.get("pointsUsed").and_then(Value::as_u64))
+        .unwrap_or(0)
+}
+
+fn spirit_unreserved(engine: &EngineHandle) -> f64 {
+    engine
+        .call("get_stats", json!({ "fields": ["SpiritUnreserved"] }))
+        .ok()
+        .map(|r| {
+            let stats = r.result.get("stats").unwrap_or(&r.result);
+            num(stats, "SpiritUnreserved")
+        })
+        .unwrap_or(0.0)
+}
+
+fn equipped_amulet_id(engine: &EngineHandle) -> Option<i64> {
+    let slots = engine.call("list_slots", Value::Null).ok()?.result;
+    let arr = slots.get("slots")?.as_array()?;
+    for s in arr {
+        if s.get("slot").and_then(Value::as_str) == Some("Amulet") {
+            let id = s.get("itemId").and_then(Value::as_i64).unwrap_or(0);
+            if id > 0 {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn fix_attributes(engine: &EngineHandle) -> u64 {
+    engine
+        .call("fix_rebuild_attributes", Value::Null)
+        .ok()
+        .and_then(|r| r.result.get("filled").and_then(Value::as_u64))
+        .unwrap_or(0)
+}
+
+fn spend_points(engine: &EngineHandle, pool: &EnginePool, stat: &str, budget: u32) -> Result<u64> {
+    if budget == 0 {
+        return Ok(fix_attributes(engine));
+    }
+    let plan = plan_points(engine, pool, stat, budget)?;
+    if let Some(picks) = plan.get("picks").and_then(Value::as_array) {
+        for pick in picks {
+            if let Some(pid) = pick.get("id").and_then(Value::as_f64).map(|f| f as i64) {
+                let _ = engine.call("plan_alloc", json!({ "id": pid }));
+            }
+        }
+    }
+    let _ = engine.call("refresh", Value::Null);
+    Ok(fix_attributes(engine))
+}
+
+fn has_attr_deficit(m: &ArchitectMetrics) -> bool {
+    m.attr_deficit_str > 0.0 || m.attr_deficit_dex > 0.0 || m.attr_deficit_int > 0.0
+}
+
+fn meets_res_targets(m: &ArchitectMetrics, min_elem: f64, min_chaos: f64) -> bool {
+    let elem_ok = min_elem <= -60.0
+        || (m.fire_resist >= min_elem && m.cold_resist >= min_elem && m.lightning_resist >= min_elem);
+    let chaos_ok = min_chaos <= -60.0 || m.chaos_resist >= min_chaos;
+    elem_ok && chaos_ok
+}
+
 fn apply_swap_steps(engine: &EngineHandle, keep_defences: bool, allow_tradeoff: bool) -> i64 {
     let Ok(r) = engine.call(
         "suggest_weapon_swap",
@@ -368,7 +436,7 @@ fn apply_swap_steps(engine: &EngineHandle, keep_defences: bool, allow_tradeoff: 
         return 0;
     }
     let _ = engine.call("refresh", Value::Null);
-    let _ = engine.call("fix_rebuild_attributes", Value::Null);
+    let _ = fix_attributes(engine);
     freed
 }
 
@@ -384,6 +452,9 @@ fn evolve_round_1_branch(
     seed_xml: &str,
     pool: &EnginePool,
     base_metrics: &ArchitectMetrics,
+    base_spirit_unres: f64,
+    base_warnings: &[String],
+    base_sig: &[i64],
     id: &str,
     label: &str,
     stat: &str,
@@ -412,33 +483,46 @@ fn evolve_round_1_branch(
     let freed = prune.get("freed").and_then(Value::as_u64).unwrap_or(0) as u32;
     let budget = opts.budget.map(|b| b.min(40)).unwrap_or(freed);
 
-    if budget > 0 {
-        let plan = plan_points(spare, pool, stat, budget)?;
-        if let Some(picks) = plan.get("picks").and_then(Value::as_array) {
-            for pick in picks {
-                if let Some(pid) = pick.get("id").and_then(Value::as_f64).map(|f| f as i64) {
-                    let _ = spare.call("plan_alloc", json!({ "id": pid }));
-                }
-            }
-        }
-        let _ = spare.call("refresh", Value::Null);
-        let _ = spare.call("fix_rebuild_attributes", Value::Null);
-    }
+    let mut filled_attrs = spend_points(spare, pool, stat, budget)?;
     let tplan = tb.elapsed().as_secs_f64() * 1000.0 - tp;
 
     let swap_freed = if with_swap { apply_swap_steps(spare, true, false) } else { 0 };
+    if swap_freed > 0 {
+        filled_attrs += spend_points(spare, pool, stat, (swap_freed as u32).min(24))?;
+    }
     let candidate_metrics = read_metrics(spare)?;
-    let improved = match id {
-        "dps" => candidate_metrics.combined_dps + 1.0 >= base_metrics.combined_dps,
-        "ehp" => candidate_metrics.total_ehp + 1.0 >= base_metrics.total_ehp,
-        _ => score_branch(base_metrics, &candidate_metrics, &[], min_elem, min_chaos) >= -0.5,
-    };
+    let cand_spirit_unres = spirit_unreserved(spare);
+    let cand_warnings = collect_warnings(spare, base_metrics, &candidate_metrics, min_elem, min_chaos);
+    let base_score = score_branch(base_metrics, base_metrics, base_warnings, min_elem, min_chaos);
+    let cand_score = score_branch(base_metrics, &candidate_metrics, &cand_warnings, min_elem, min_chaos);
 
-    let (branch_xml, metrics, final_nodes, refund_count, effective_swap) = if improved {
+    let new_deficit = !has_attr_deficit(base_metrics) && has_attr_deficit(&candidate_metrics);
+    let new_neg_spirit = base_spirit_unres >= 0.0 && cand_spirit_unres < 0.0;
+    let new_res_break = meets_res_targets(base_metrics, min_elem, min_chaos)
+        && !meets_res_targets(&candidate_metrics, min_elem, min_chaos);
+    let safe_guards = !new_deficit && !new_neg_spirit && !new_res_break;
+
+    let improved = safe_guards
+        && match id {
+            "dps" => {
+                candidate_metrics.combined_dps > base_metrics.combined_dps + 0.5
+                    && (base_metrics.total_ehp <= 1.0 || candidate_metrics.total_ehp >= base_metrics.total_ehp * 0.7)
+            }
+            "ehp" => {
+                candidate_metrics.total_ehp > base_metrics.total_ehp + 0.5
+                    && (base_metrics.combined_dps <= 1.0 || candidate_metrics.combined_dps >= base_metrics.combined_dps * 0.7)
+            }
+            _ => cand_score > base_score + 0.05,
+        };
+
+    let (branch_xml, metrics, final_nodes, points_used, warnings, score, refund_count, effective_swap) = if improved {
         (
             save_xml(spare)?,
             candidate_metrics,
             current_final_nodes(spare),
+            tree_points_used(spare),
+            cand_warnings,
+            cand_score,
             freed as u64,
             swap_freed,
         )
@@ -449,19 +533,21 @@ fn evolve_round_1_branch(
             seed_xml.to_string(),
             base_metrics.clone(),
             current_final_nodes(spare),
+            tree_points_used(spare),
+            base_warnings.to_vec(),
+            base_score,
             0,
             0,
         )
     };
 
     let delta = calc_delta(base_metrics, &metrics);
-    let warnings = collect_warnings(spare, base_metrics, &metrics, min_elem, min_chaos);
-    let score = score_branch(base_metrics, &metrics, &warnings, min_elem, min_chaos);
+    let nodes_changed = node_signature(&final_nodes) != base_sig || filled_attrs > 0;
     log::info!(
-        "architect r1 [{id}] prune={tp:.0}ms plan={tplan:.0}ms total={:.0}ms freed={freed} swap={effective_swap}",
+        "architect r1 [{id}] prune={tp:.0}ms plan={tplan:.0}ms total={:.0}ms freed={freed} swap={effective_swap} filled_attrs={filled_attrs} improved={improved}",
         tb.elapsed().as_secs_f64() * 1000.0
     );
-    let summary = if refund_count == 0 && effective_swap == 0 {
+    let summary = if !nodes_changed && refund_count == 0 && effective_swap == 0 {
         "Current tree is already optimal for this window".into()
     } else {
         format!(
@@ -477,7 +563,7 @@ fn evolve_round_1_branch(
         summary,
         stat: stat.into(),
         xml: branch_xml,
-        points_used: final_nodes.len() as u64,
+        points_used,
         final_nodes,
         metrics,
         delta,
@@ -499,6 +585,9 @@ pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoun
     ensure_poe2(engine)?;
     let seed_xml = save_xml(engine)?;
     let baseline = read_metrics(engine)?;
+    let base_spirit_unres = spirit_unreserved(engine);
+    let base_warnings = collect_warnings(engine, &baseline, &baseline, opts.elem_target(), opts.chaos_target());
+    let base_sig = node_signature(&current_final_nodes(engine));
     // Boot ONE reusable spare engine for all 3 branches (avoids 3x LuaJIT startup overhead).
     let spare = pool.spare();
 
@@ -516,6 +605,9 @@ pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoun
             &seed_xml,
             pool,
             &baseline,
+            base_spirit_unres,
+            &base_warnings,
+            &base_sig,
             id,
             label,
             stat,
@@ -531,6 +623,9 @@ pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoun
                 &seed_xml,
                 pool,
                 &baseline,
+                base_spirit_unres,
+                &base_warnings,
+                &base_sig,
                 id,
                 label,
                 stat,
@@ -538,8 +633,11 @@ pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoun
                 with_swap,
                 &opts,
             ) {
-                sig = node_signature(&alt.final_nodes);
-                branch = alt;
+                let alt_sig = node_signature(&alt.final_nodes);
+                if !seen.contains(&alt_sig) && alt.score >= branch.score {
+                    sig = alt_sig;
+                    branch = alt;
+                }
             }
         }
         seen.insert(sig);
@@ -577,13 +675,17 @@ pub fn run_round_2_with(
 
     let mut branches = Vec::with_capacity(3);
 
-    // A: Aggressive weapon swap (may trade defences for higher net gain).
+    // A: Aggressive weapon swap (may trade defences for higher net gain) + spend freed points.
     let freed_a = apply_swap_steps(&spare, false, true);
+    if freed_a > 0 {
+        let _ = spend_points(&spare, pool, "Identity", (freed_a as u32).min(24));
+    }
     let xml_a = save_xml(&spare)?;
     let m_a = read_metrics(&spare)?;
     let d_a = calc_delta(&baseline, &m_a);
     let w_a = collect_warnings(&spare, &baseline, &m_a, min_elem, min_chaos);
     let nodes_a = current_final_nodes(&spare);
+    let pts_a = tree_points_used(&spare);
     branches.push(ArchitectBranch {
         id: "swap_aggressive".into(),
         label: "Aggressive Swap".into(),
@@ -598,7 +700,7 @@ pub fn run_round_2_with(
         metrics: m_a.clone(),
         delta: d_a,
         refund_count: 0,
-        points_used: 0,
+        points_used: pts_a,
         swap_points_freed: freed_a,
         anoint_recommendation: None,
         flask_changes: Vec::new(),
@@ -607,33 +709,48 @@ pub fn run_round_2_with(
         score: score_branch(&baseline, &m_a, &w_a, min_elem, min_chaos),
     });
 
-    // B: Safe weapon swap + top amulet anoint recommendation.
+    // B: Safe weapon swap + real amulet anoint application (only when an amulet is equipped).
     spare.call("load_build_xml", json!({ "xml": seed_xml, "name": "architect-r2-safe" }))?;
     let freed_b = apply_swap_steps(&spare, true, false);
-    let anoint_rec = spare
-        .call("suggest_anoint", json!({ "preset": "balanced", "limit": 1 }))
-        .ok()
-        .and_then(|r| r.result.get("suggestions").and_then(Value::as_array).cloned())
-        .and_then(|arr| arr.into_iter().next())
-        .and_then(|top| {
-            let name = top.get("name").and_then(Value::as_str)?;
-            let dps = top.get("delta").and_then(|d| d.get("CombinedDPS")).and_then(Value::as_f64);
-            Some(match dps {
-                Some(g) => format!("{name} ({g:+.0} DPS)"),
-                None => name.to_string(),
+    if freed_b > 0 {
+        let _ = spend_points(&spare, pool, "Identity", (freed_b as u32).min(24));
+    }
+    let amulet_id = equipped_amulet_id(&spare);
+    let anoint_rec = if let Some(aid) = amulet_id {
+        spare
+            .call("suggest_anoint", json!({ "preset": "balanced", "limit": 1 }))
+            .ok()
+            .and_then(|r| r.result.get("suggestions").and_then(Value::as_array).cloned())
+            .and_then(|arr| arr.into_iter().next())
+            .and_then(|top| {
+                let node_id = top.get("id").and_then(Value::as_i64)?;
+                let name = top.get("name").and_then(Value::as_str)?;
+                let dps = top.get("delta").and_then(|d| d.get("CombinedDPS")).and_then(Value::as_f64);
+                spare
+                    .call("set_item_anoint", json!({ "itemId": aid, "nodeId": node_id, "slot": 1 }))
+                    .ok()?;
+                let _ = spare.call("refresh", Value::Null);
+                Some(match dps {
+                    Some(g) => format!("{name} ({g:+.0} DPS)"),
+                    None => name.to_string(),
+                })
             })
-        });
+    } else {
+        None
+    };
     let xml_b = save_xml(&spare)?;
     let m_b = read_metrics(&spare)?;
     let d_b = calc_delta(&baseline, &m_b);
     let w_b = collect_warnings(&spare, &baseline, &m_b, min_elem, min_chaos);
     let nodes_b = current_final_nodes(&spare);
+    let pts_b = tree_points_used(&spare);
     branches.push(ArchitectBranch {
         id: "swap_safe_anoint".into(),
         label: "Safe Swap + Anoint".into(),
-        summary: match &anoint_rec {
-            Some(a) => format!("Freed {freed_b} pts | Anoint: {a}"),
-            None => format!("Freed {freed_b} pts | Defences preserved"),
+        summary: match (&anoint_rec, amulet_id) {
+            (Some(a), _) => format!("Freed {freed_b} pts | Anoint: {a}"),
+            (None, None) => format!("Freed {freed_b} pts | No amulet equipped"),
+            (None, Some(_)) => format!("Freed {freed_b} pts | Defences preserved"),
         },
         stat: "weapon_swap_safe".into(),
         xml: xml_b,
@@ -641,7 +758,7 @@ pub fn run_round_2_with(
         metrics: m_b.clone(),
         delta: d_b,
         refund_count: 0,
-        points_used: 0,
+        points_used: pts_b,
         swap_points_freed: freed_b,
         anoint_recommendation: anoint_rec,
         flask_changes: Vec::new(),
@@ -650,15 +767,18 @@ pub fn run_round_2_with(
         score: score_branch(&baseline, &m_b, &w_b, min_elem, min_chaos),
     });
 
-    // C: Support gem scan + flask/charm optimisation.
+    // C: Support gem scan + flask/charm optimisation (applied directly on the spare engine).
     spare.call("load_build_xml", json!({ "xml": seed_xml, "name": "architect-r2-flasks" }))?;
     let mut flask_changes = Vec::new();
     if let Ok(fr) = spare.call("optimise_flasks", json!({ "preset": "balanced", "range": 0.8 })) {
         if let Some(props) = fr.result.get("proposals").and_then(Value::as_array) {
             for p in props {
-                let slot = p.get("slot").and_then(Value::as_str).unwrap_or("Flask");
-                let base = p.get("base").and_then(Value::as_str).unwrap_or("?");
-                flask_changes.push(format!("{slot}: {base}"));
+                let Some(slot) = p.get("slot").and_then(Value::as_str) else { continue };
+                let Some(base) = p.get("base").and_then(Value::as_str) else { continue };
+                let Some(raw) = p.get("raw").and_then(Value::as_str) else { continue };
+                if spare.call("equip_item_raw", json!({ "slot": slot, "text": raw })).is_ok() {
+                    flask_changes.push(format!("{slot}: {base}"));
+                }
             }
         }
     }
@@ -671,37 +791,48 @@ pub fn run_round_2_with(
             ) {
                 if let Some(swaps) = opt.result.get("swaps").and_then(Value::as_array) {
                     let mut to_apply = Vec::new();
+                    let mut labels = Vec::new();
                     for s in swaps.iter().take(3) {
-                        let from = s.get("from").and_then(Value::as_str).unwrap_or("?");
-                        let to = s.get("to").and_then(Value::as_str).unwrap_or("?");
-                        support_changes.push(format!("{from} -> {to}"));
-                        if let (Some(gi), Some(idx), Some(gid)) = (
-                            s.get("groupIndex").and_then(Value::as_u64),
-                            s.get("gemIndex").and_then(Value::as_u64),
-                            s.get("gemId").and_then(Value::as_str),
-                        ) {
-                            to_apply.push(json!({ "groupIndex": gi, "gemIndex": idx, "gemId": gid }));
+                        let Some(from) = s.get("fromName").and_then(Value::as_str) else { continue };
+                        let Some(to_obj) = s.get("to") else { continue };
+                        let Some(to_name) = to_obj.get("name").and_then(Value::as_str) else { continue };
+                        let Some(gid) = to_obj.get("gemId").and_then(Value::as_str) else { continue };
+                        let Some(gi) = s.get("groupIndex").and_then(Value::as_u64) else { continue };
+                        let Some(idx) = s.get("gemIndex").and_then(Value::as_u64) else { continue };
+                        let mut entry = json!({ "groupIndex": gi, "gemIndex": idx, "gemId": gid });
+                        if let Some(lvl) = to_obj.get("level").and_then(Value::as_u64) {
+                            entry["level"] = json!(lvl);
                         }
+                        if let Some(q) = to_obj.get("quality").and_then(Value::as_u64) {
+                            entry["quality"] = json!(q);
+                        }
+                        to_apply.push(entry);
+                        labels.push(format!("{from} -> {to_name}"));
                     }
-                    if !to_apply.is_empty() {
-                        let _ = spare.call("apply_skill_swaps", json!({ "swaps": to_apply }));
+                    if !to_apply.is_empty()
+                        && spare.call("apply_skill_swaps", json!({ "swaps": to_apply })).is_ok()
+                    {
+                        support_changes = labels;
                     }
                 }
             }
         }
     }
     let _ = spare.call("refresh", Value::Null);
+    let _ = fix_attributes(&spare);
     let xml_c = save_xml(&spare)?;
     let m_c = read_metrics(&spare)?;
     let d_c = calc_delta(&baseline, &m_c);
     let w_c = collect_warnings(&spare, &baseline, &m_c, min_elem, min_chaos);
     let nodes_c = current_final_nodes(&spare);
+    let pts_c = tree_points_used(&spare);
     branches.push(ArchitectBranch {
         id: "skills_flasks".into(),
         label: "Flasks & Supports".into(),
         summary: format!(
-            "{} flask/charm upgrade(s) | DPS {} | EHP {}",
+            "{} flask/charm | {} support(s) | DPS {} | EHP {}",
             flask_changes.len(),
+            support_changes.len(),
             pct_str(baseline.combined_dps, d_c.combined_dps),
             pct_str(baseline.total_ehp, d_c.total_ehp),
         ),
@@ -711,7 +842,7 @@ pub fn run_round_2_with(
         metrics: m_c.clone(),
         delta: d_c,
         refund_count: 0,
-        points_used: 0,
+        points_used: pts_c,
         swap_points_freed: 0,
         anoint_recommendation: None,
         flask_changes,

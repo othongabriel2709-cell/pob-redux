@@ -3012,6 +3012,7 @@
   "architect_min_chaos": "Res. caos %",
   "architect_start": "Gerar 3 ramos",
   "architect_restart": "Recomeçar",
+  "architect_rerun_r2": "Reexecutar rodada 2",
   "architect_back": "Voltar",
   "architect_running": "Calculando…",
   "architect_running_r1": "Evoluindo 3 direções a partir da sua árvore atual (DPS, Identidade, Sobrevivência)…",

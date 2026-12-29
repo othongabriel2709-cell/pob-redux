@@ -377,11 +377,21 @@ test("Build Architect round 1, error recovery, round 2, apply toast, and zero pa
   await expect(page.locator(".changes").nth(2)).toContainText("Cold Penetration");
   await page.screenshot({ path: `${SCREENSHOT_DIR}/architect-r2.png` });
 
-  // Apply as new_spec -> toast appears & mock records exact mode.
-  await cards.nth(1).getByRole("button", { name: /Apply as new tree tab|Nova aba de árvore/i }).click();
+  // Branches with non-tree edits (anoint/flasks/supports) must hide "new tree tab" so changes are never dropped.
+  await expect(cards.nth(0).getByRole("button", { name: /Apply as new tree tab|Nova aba de árvore/i })).toHaveCount(1);
+  await expect(cards.nth(1).getByRole("button", { name: /Apply as new tree tab|Nova aba de árvore/i })).toHaveCount(0);
+  await expect(cards.nth(2).getByRole("button", { name: /Apply as new tree tab|Nova aba de árvore/i })).toHaveCount(0);
+
+  // Apply full branch (replace) -> toast appears & mock records exact mode.
+  await cards.nth(1).getByRole("button", { name: /Apply all \(checkpoint\)|Aplicar tudo \(checkpoint\)/i }).click();
   await expect(page.locator(".toast.notice")).toBeVisible();
   const applied = await page.evaluate(() => (window as unknown as Record<string, unknown>).__architectApplied);
-  expect(applied).toEqual([{ mode: "new_spec", xml: "<PathOfBuilding2><SwapSafe /></PathOfBuilding2>" }]);
+  expect(applied).toEqual([{ mode: "replace", xml: "<PathOfBuilding2><SwapSafe /></PathOfBuilding2>" }]);
+
+  // Rerun round 2 button re-sends round 2 with updated resistance targets without restarting round 1.
+  await chaosInput.fill("45");
+  await page.getByRole("button", { name: /Rerun round 2|Reexecutar rodada 2/i }).click();
+  await expect(cards).toHaveCount(3);
 
   // Back button returns cleanly to Round 1.
   await page.getByRole("button", { name: /^Back$|^Voltar$/i }).click();
@@ -394,6 +404,7 @@ test("Build Architect round 1, error recovery, round 2, apply toast, and zero pa
     { round: 1, minElemResist: 70, minChaosResist: 35 },
     { round: 1, minElemResist: 70, minChaosResist: 35 },
     { round: 2, minElemResist: 70, minChaosResist: 35 },
+    { round: 2, minElemResist: 70, minChaosResist: 45 },
   ]);
 
   expect(pageErrors).toEqual([]);
