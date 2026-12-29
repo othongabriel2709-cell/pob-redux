@@ -674,6 +674,13 @@ pub struct RebuildOptions {
 /// Reset and rebuild a build's passive tree on a disposable spare engine using
 /// the parallel `plan_points` planner, leaving the main engine untouched.
 pub fn rebuild_tree(engine: &EngineHandle, pool: &EnginePool, opts: RebuildOptions) -> Result<Value> {
+    let (cmp, _) = rebuild_tree_spare(engine, pool, opts)?;
+    Ok(cmp)
+}
+
+/// Same as `rebuild_tree`, also returning the populated `spare` handle so callers
+/// can inspect its exact XML, metrics, and health findings without spawning another engine.
+pub fn rebuild_tree_spare(engine: &EngineHandle, pool: &EnginePool, opts: RebuildOptions) -> Result<(Value, EngineHandle)> {
     let t0 = Instant::now();
     let xml = main_xml(engine)?;
     let before = engine.call("rebuild_snapshot", Value::Null)?.result;
@@ -762,5 +769,5 @@ pub fn rebuild_tree(engine: &EngineHandle, pool: &EnginePool, opts: RebuildOptio
         m.insert("weaponSwap".into(), weapon_swap);
         m.insert("ms".into(), serde_json::json!(t0.elapsed().as_secs_f64() * 1000.0));
     }
-    Ok(cmp)
+    Ok((cmp, spare))
 }

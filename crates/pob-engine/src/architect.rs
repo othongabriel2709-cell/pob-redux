@@ -14,7 +14,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::pool::{rebuild_tree, EnginePool, RebuildOptions};
+use crate::pool::{rebuild_tree_spare, EnginePool, RebuildOptions};
 use crate::{EngineHandle, Error, Result};
 
 const METRIC_FIELDS: &[&str] = &[
@@ -241,15 +241,21 @@ fn collect_warnings(engine: &EngineHandle, base: &ArchitectMetrics, m: &Architec
 }
 
 fn score_branch(base: &ArchitectMetrics, m: &ArchitectMetrics, warnings: &[String]) -> f64 {
-    let dps_ratio = if base.combined_dps > 1.0 {
-        (m.combined_dps - base.combined_dps) / base.combined_dps
+    // Log-ratio scoring prevents extreme EHP spikes from masking a severe DPS collapse.
+    let dps_log = if base.combined_dps > 1.0 {
+        (m.combined_dps.max(1.0) / base.combined_dps).ln()
     } else if m.combined_dps > base.combined_dps {
         0.1
     } else {
         0.0
     };
-    let ehp_ratio = if base.total_ehp > 1.0 {
-        (m.total_ehp - base.total_ehp) / base.total_ehp
+    let ehp_log = if base.total_ehp > 1.0 {
+        (m.total_ehp.max(1.0) / base.total_ehp).ln()
+    } else {
+        0.0
+    };
+    let collapse_penalty = if base.combined_dps > 1.0 && m.combined_dps < base.combined_dps * 0.5 {
+        0.35
     } else {
         0.0
     };
@@ -264,7 +270,7 @@ fn score_branch(base: &ArchitectMetrics, m: &ArchitectMetrics, warnings: &[Strin
         0.0
     };
     let warn_penalty = (warnings.len() as f64) * 0.03;
-    round2((dps_ratio * 0.55 + ehp_ratio * 0.45 - attr_penalty - res_penalty - warn_penalty) * 100.0)
+    round2((dps_log * 0.55 + ehp_log * 0.45 - collapse_penalty - attr_penalty - res_penalty - warn_penalty) * 100.0)
 }
 
 fn node_signature(nodes: &[Value]) -> Vec<i64> {
@@ -277,12 +283,9 @@ fn current_final_nodes(engine: &EngineHandle) -> Vec<Value> {
     engine
         .call("rebuild_snapshot", Value::Null)
         .ok()
-        .and_then(|r| r.result.get("allocIds").cloned())
+        .and_then(|r| r.result.get("finalNodes").cloned())
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default()
-        .into_iter()
-        .filter_map(|id| id.as_i64().map(|n| json!({ "id": n, "weaponSet": 0 })))
-        .collect()
 }
 
 fn apply_swap_steps(engine: &EngineHandle, keep_defences: bool, allow_tradeoff: bool) -> i64 {
@@ -345,7 +348,7 @@ fn build_round_1_branch(
     with_swap: bool,
     opts: &ArchitectRoundOptions,
 ) -> Result<ArchitectBranch> {
-    let cmp = rebuild_tree(
+    let (cmp, spare) = rebuild_tree_spare(
         engine,
         pool,
         RebuildOptions {
@@ -363,10 +366,7 @@ fn build_round_1_branch(
         .cloned()
         .unwrap_or_default();
 
-    let spare = pool.spare();
-    let seed_xml = save_xml(engine)?;
-    spare.call("load_build_xml", json!({ "xml": seed_xml, "name": format!("architect-{id}") }))?;
-    spare.call("apply_rebuild", json!({ "mode": "replace", "finalNodes": final_nodes }))?;
+    // Read directly from the exact spare engine rebuilt above (zero lost attributes, zero extra boot).
     let branch_xml = save_xml(&spare)?;
     let metrics = read_metrics(&spare)?;
     let delta = calc_delta(base_metrics, &metrics);

@@ -51,7 +51,13 @@ fn architect_rounds_run_purely_and_apply_safely_in_poe2() {
     for b in &r1.branches {
         assert!(!b.xml.is_empty());
         assert!(b.score.is_finite(), "score must be finite for {}", b.id);
-        assert!(b.metrics.life >= 0.0 && b.metrics.combined_dps.is_finite());
+        assert!(b.metrics.life > 100.0, "branch {} returned blank/level-1 life ({})", b.id, b.metrics.life);
+        assert!(b.metrics.combined_dps.is_finite());
+        assert!(
+            b.metrics.dex_val > 20.0 || b.metrics.str_val > 20.0,
+            "branch {} dropped attributes to fresh-character defaults",
+            b.id
+        );
     }
 
     // Open build must stay untouched after Round 1.

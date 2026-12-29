@@ -21589,15 +21589,30 @@ function rebuildUtil.collectKept(spec, keepKeystones, keepJewels)
 	return asc, keystones, jewels
 end
 
+function rebuildUtil.nodeEntry(spec, id)
+	local n = spec.nodes[id]
+	local entry = { id = id, weaponSet = (n and n.allocMode) or 0 }
+	if IS_POE2 and n and n.isAttribute and n.dn then
+		local idx = spec:GetAttributeIndexForNodeId(id, n.dn)
+		if idx and idx > 0 then entry.attr = idx end
+	end
+	return entry
+end
+
 M.rebuild_snapshot = function()
 	ensureBuild()
 	local spec = build.spec
 	local spent, allocIds, ws = rebuildUtil.snapshot(spec)
+	local finalNodes = array({})
+	for _, id in ipairs(allocIds) do
+		finalNodes[#finalNodes + 1] = rebuildUtil.nodeEntry(spec, id)
+	end
 	local o = build.calcsTab and build.calcsTab.mainOutput or {}
 	return {
 		spent = spent,
 		stats = gearUtil.optHeadline(o),
 		allocIds = allocIds,
+		finalNodes = finalNodes,
 		weaponSetUsed = ws,
 	}
 end
@@ -21743,9 +21758,8 @@ M.compare_rebuild = function(p)
 		if not afterSet[id] then removed[#removed + 1] = id end
 	end
 	for _, id in ipairs(afterIds) do
-		local n = spec.nodes[id]
 		if not beforeSet[id] then added[#added + 1] = id end
-		finalNodes[#finalNodes + 1] = { id = id, weaponSet = (n and n.allocMode) or 0 }
+		finalNodes[#finalNodes + 1] = rebuildUtil.nodeEntry(spec, id)
 	end
 	local shortfalls = array({})
 	for _, a in ipairs({ "Str", "Dex", "Int" }) do
@@ -21810,6 +21824,15 @@ M.apply_rebuild = function(p)
 			end
 		end
 		spec:BuildAllDependsAndPaths()
+		if IS_POE2 then
+			for _, entry in ipairs(nodes) do
+				local attr = tonumber(entry.attr)
+				if attr and attr > 0 and spec.allocNodes[entry.id] then
+					spec:SwitchAttributeNode(entry.id, attr)
+				end
+			end
+			spec:BuildAllDependsAndPaths()
+		end
 		spec:AddUndoState()
 		build.modFlag = true
 		refresh()
