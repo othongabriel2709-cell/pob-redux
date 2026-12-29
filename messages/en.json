@@ -3571,6 +3571,8 @@
   "architect_step_2": "2. Mechanics",
   "architect_keep_keystones": "Keep keystones",
   "architect_keep_jewels": "Keep jewels",
+  "architect_min_elem": "Elem res %",
+  "architect_min_chaos": "Chaos res %",
   "architect_start": "Generate 3 branches",
   "architect_restart": "Restart",
   "architect_back": "Back",

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ArchitectBranch, ArchitectMetrics, ArchitectRound } from "./engine.svelte";
-import { buildArchitectAiPayload, deltaTone, formatArchitectDelta } from "./architect.ts";
+import { buildArchitectAiPayload, clampResistTarget, deltaTone, formatArchitectDelta } from "./architect.ts";
 
 const metrics: ArchitectMetrics = {
   combinedDps: 10000,
@@ -84,4 +84,14 @@ test("buildArchitectAiPayload strips raw XML and finalNodes and rounds metrics c
   assert.deepEqual(payload.branches[0].warnings, ["Evasion dropped 32%"]);
   assert.equal("xml" in payload.branches[0], false);
   assert.equal("finalNodes" in payload.branches[0], false);
+});
+
+test("clampResistTarget handles defaults, rounding, NaN, and bounds", () => {
+  assert.equal(clampResistTarget(75, 75), 75);
+  assert.equal(clampResistTarget(30.4, 0), 30);
+  assert.equal(clampResistTarget(-120, 0), -60);
+  assert.equal(clampResistTarget(150, 75), 90);
+  assert.equal(clampResistTarget(Number.NaN, 0), 0);
+  assert.equal(clampResistTarget(null, 75), 75);
+  assert.equal(clampResistTarget(undefined, 0), 0);
 });

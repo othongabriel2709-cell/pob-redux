@@ -336,6 +336,8 @@ async fn architect_round(
     keep_keystones: Option<bool>,
     keep_jewels: Option<bool>,
     budget: Option<u32>,
+    min_elem_resist: Option<f64>,
+    min_chaos_resist: Option<f64>,
 ) -> Result<CallResult, String> {
     let (game, engine, pool, _) = state.runtime();
     if game != crate::game::Game::Poe2 {
@@ -351,11 +353,19 @@ async fn architect_round(
                     keep_keystones,
                     keep_jewels,
                     budget: budget.map(|b| b.clamp(1, 160)),
+                    min_elem_resist,
+                    min_chaos_resist,
                 },
             ),
             2 => {
                 let xml = seed_xml.ok_or_else(|| "seedXml is required for round 2".to_string())?;
-                pob_engine::architect::run_round_2(&engine, &pool, &xml)
+                pob_engine::architect::run_round_2_with(
+                    &engine,
+                    &pool,
+                    &xml,
+                    min_elem_resist.unwrap_or(75.0),
+                    min_chaos_resist.unwrap_or(0.0),
+                )
             }
             _ => return Err("round must be 1 or 2".into()),
         }

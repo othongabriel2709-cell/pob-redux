@@ -8,7 +8,9 @@ async function installArchitectMock(page: Page, game: "poe1" | "poe2", failRound
     ({ gameMode, failFirst }) => {
       let failedOnce = false;
       const applied: { mode: string; xml: string }[] = [];
+      const roundCalls: Record<string, unknown>[] = [];
       (window as unknown as Record<string, unknown>).__architectApplied = applied;
+      (window as unknown as Record<string, unknown>).__architectRoundCalls = roundCalls;
 
       const baseMetrics = {
         combinedDps: 50000,
@@ -293,6 +295,11 @@ async function installArchitectMock(page: Page, game: "poe1" | "poe2", failRound
             case "game_data_status":
               return { state: "ready", done: 0, total: 0 };
             case "architect_round": {
+              roundCalls.push({
+                round: args.round,
+                minElemResist: args.minElemResist,
+                minChaosResist: args.minChaosResist,
+              });
               if (failFirst && !failedOnce && args.round === 1) {
                 failedOnce = true;
                 throw "Simulated engine failure";
@@ -342,6 +349,14 @@ test("Build Architect round 1, error recovery, round 2, apply toast, and zero pa
   await expect(archTab).toBeVisible({ timeout: 15_000 });
   await archTab.click();
 
+  // Verify configurable resistance targets default to 75 / 0 and are forwarded to both rounds.
+  const elemInput = page.getByRole("spinbutton", { name: /Elem res %|Res\. elem %/i });
+  const chaosInput = page.getByRole("spinbutton", { name: /Chaos res %|Res\. caos %/i });
+  await expect(elemInput).toHaveValue("75");
+  await expect(chaosInput).toHaveValue("0");
+  await elemInput.fill("70");
+  await chaosInput.fill("35");
+
   // First click simulates error -> displays alert banner cleanly.
   const startBtn = page.getByRole("button", { name: /Generate 3 branches|Gerar 3 ramos/i });
   await startBtn.click();
@@ -371,6 +386,15 @@ test("Build Architect round 1, error recovery, round 2, apply toast, and zero pa
   // Back button returns cleanly to Round 1.
   await page.getByRole("button", { name: /^Back$|^Voltar$/i }).click();
   await expect(cards.first()).toContainText("Max Damage");
+
+  const roundCalls = await page.evaluate(
+    () => (window as unknown as Record<string, unknown>).__architectRoundCalls as Record<string, unknown>[],
+  );
+  expect(roundCalls).toEqual([
+    { round: 1, minElemResist: 70, minChaosResist: 35 },
+    { round: 1, minElemResist: 70, minChaosResist: 35 },
+    { round: 2, minElemResist: 70, minChaosResist: 35 },
+  ]);
 
   expect(pageErrors).toEqual([]);
 });

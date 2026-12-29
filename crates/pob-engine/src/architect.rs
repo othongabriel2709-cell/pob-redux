@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 use crate::pool::{plan_points, EnginePool};
 use crate::{EngineHandle, Error, Result};
 
+const DEFAULT_PRUNE_POINTS: u32 = 12;
+
 const METRIC_FIELDS: &[&str] = &[
     "CombinedDPS",
     "TotalDPS",
@@ -115,6 +117,25 @@ pub struct ArchitectRoundOptions {
     pub keep_keystones: Option<bool>,
     pub keep_jewels: Option<bool>,
     pub budget: Option<u32>,
+    pub min_elem_resist: Option<f64>,
+    pub min_chaos_resist: Option<f64>,
+}
+
+impl ArchitectRoundOptions {
+    fn clamp_target(v: Option<f64>, default: f64) -> f64 {
+        match v {
+            Some(n) if n.is_finite() => n.clamp(-60.0, 90.0),
+            _ => default,
+        }
+    }
+
+    fn elem_target(&self) -> f64 {
+        Self::clamp_target(self.min_elem_resist, 75.0)
+    }
+
+    fn chaos_target(&self) -> f64 {
+        Self::clamp_target(self.min_chaos_resist, 0.0)
+    }
 }
 
 fn num(v: &Value, key: &str) -> f64 {
@@ -197,7 +218,13 @@ fn calc_delta(base: &ArchitectMetrics, next: &ArchitectMetrics) -> ArchitectDelt
     }
 }
 
-fn collect_warnings(engine: &EngineHandle, base: &ArchitectMetrics, m: &ArchitectMetrics) -> Vec<String> {
+fn collect_warnings(
+    engine: &EngineHandle,
+    base: &ArchitectMetrics,
+    m: &ArchitectMetrics,
+    min_elem: f64,
+    min_chaos: f64,
+) -> Vec<String> {
     let mut warnings = Vec::new();
     if m.attr_deficit_str > 0.0 || m.attr_deficit_dex > 0.0 || m.attr_deficit_int > 0.0 {
         let mut parts = Vec::new();
@@ -218,8 +245,11 @@ fn collect_warnings(engine: &EngineHandle, base: &ArchitectMetrics, m: &Architec
     if base.energy_shield > 300.0 && m.energy_shield < base.energy_shield * 0.7 {
         warnings.push(format!("Energy Shield dropped {:.0}%", (1.0 - m.energy_shield / base.energy_shield) * 100.0));
     }
-    if m.fire_resist < 75.0 || m.cold_resist < 75.0 || m.lightning_resist < 75.0 {
-        warnings.push("Elemental resistances below 75%".into());
+    if min_elem > -60.0 && (m.fire_resist < min_elem || m.cold_resist < min_elem || m.lightning_resist < min_elem) {
+        warnings.push(format!("Elemental resistances below {:.0}%", min_elem));
+    }
+    if min_chaos > -60.0 && m.chaos_resist < min_chaos {
+        warnings.push(format!("Chaos resistance below {:.0}%", min_chaos));
     }
     if let Ok(sc) = engine.call("sanity_check", Value::Null) {
         if let Some(findings) = sc.result.get("findings").and_then(Value::as_array) {
@@ -240,7 +270,13 @@ fn collect_warnings(engine: &EngineHandle, base: &ArchitectMetrics, m: &Architec
     warnings
 }
 
-fn score_branch(base: &ArchitectMetrics, m: &ArchitectMetrics, warnings: &[String]) -> f64 {
+fn score_branch(
+    base: &ArchitectMetrics,
+    m: &ArchitectMetrics,
+    warnings: &[String],
+    min_elem: f64,
+    min_chaos: f64,
+) -> f64 {
     // Log-ratio scoring prevents extreme EHP spikes from masking a severe DPS collapse.
     let dps_log = if base.combined_dps > 1.0 {
         (m.combined_dps.max(1.0) / base.combined_dps).ln()
@@ -264,13 +300,18 @@ fn score_branch(base: &ArchitectMetrics, m: &ArchitectMetrics, warnings: &[Strin
     } else {
         0.0
     };
-    let res_penalty = if m.fire_resist < 75.0 || m.cold_resist < 75.0 || m.lightning_resist < 75.0 {
+    let elem_penalty = if min_elem > -60.0 && (m.fire_resist < min_elem || m.cold_resist < min_elem || m.lightning_resist < min_elem) {
         0.15
     } else {
         0.0
     };
+    let chaos_penalty = if min_chaos > -60.0 && m.chaos_resist < min_chaos {
+        0.08
+    } else {
+        0.0
+    };
     let warn_penalty = (warnings.len() as f64) * 0.03;
-    round2((dps_log * 0.55 + ehp_log * 0.45 - collapse_penalty - attr_penalty - res_penalty - warn_penalty) * 100.0)
+    round2((dps_log * 0.55 + ehp_log * 0.45 - collapse_penalty - attr_penalty - elem_penalty - chaos_penalty - warn_penalty) * 100.0)
 }
 
 fn node_signature(nodes: &[Value]) -> Vec<i64> {
@@ -338,9 +379,8 @@ fn pct_str(base: f64, delta: f64) -> String {
     format!("{:+.1}%", (delta / base) * 100.0)
 }
 
-const DEFAULT_PRUNE_POINTS: u32 = 12;
-
 fn evolve_round_1_branch(
+    spare: &EngineHandle,
     seed_xml: &str,
     pool: &EnginePool,
     base_metrics: &ArchitectMetrics,
@@ -351,7 +391,9 @@ fn evolve_round_1_branch(
     with_swap: bool,
     opts: &ArchitectRoundOptions,
 ) -> Result<ArchitectBranch> {
-    let spare = pool.spare();
+    let min_elem = opts.elem_target();
+    let min_chaos = opts.chaos_target();
+    let tb = Instant::now();
     spare.call("load_build_xml", json!({ "xml": seed_xml, "name": format!("architect-{id}") }))?;
     let prune = spare
         .call(
@@ -361,14 +403,17 @@ fn evolve_round_1_branch(
                 "maxRefunds": prune_count,
                 "keepKeystones": opts.keep_keystones.unwrap_or(true),
                 "keepJewels": opts.keep_jewels.unwrap_or(true),
+                "minElemResist": min_elem,
+                "minChaosResist": min_chaos,
             }),
         )?
         .result;
+    let tp = tb.elapsed().as_secs_f64() * 1000.0;
     let freed = prune.get("freed").and_then(Value::as_u64).unwrap_or(0) as u32;
     let budget = opts.budget.map(|b| b.min(40)).unwrap_or(freed);
 
     if budget > 0 {
-        let plan = plan_points(&spare, pool, stat, budget)?;
+        let plan = plan_points(spare, pool, stat, budget)?;
         if let Some(picks) = plan.get("picks").and_then(Value::as_array) {
             for pick in picks {
                 if let Some(pid) = pick.get("id").and_then(Value::as_f64).map(|f| f as i64) {
@@ -379,20 +424,21 @@ fn evolve_round_1_branch(
         let _ = spare.call("refresh", Value::Null);
         let _ = spare.call("fix_rebuild_attributes", Value::Null);
     }
+    let tplan = tb.elapsed().as_secs_f64() * 1000.0 - tp;
 
-    let swap_freed = if with_swap { apply_swap_steps(&spare, true, false) } else { 0 };
-    let candidate_metrics = read_metrics(&spare)?;
+    let swap_freed = if with_swap { apply_swap_steps(spare, true, false) } else { 0 };
+    let candidate_metrics = read_metrics(spare)?;
     let improved = match id {
         "dps" => candidate_metrics.combined_dps + 1.0 >= base_metrics.combined_dps,
         "ehp" => candidate_metrics.total_ehp + 1.0 >= base_metrics.total_ehp,
-        _ => score_branch(base_metrics, &candidate_metrics, &[]) >= -0.5,
+        _ => score_branch(base_metrics, &candidate_metrics, &[], min_elem, min_chaos) >= -0.5,
     };
 
     let (branch_xml, metrics, final_nodes, refund_count, effective_swap) = if improved {
         (
-            save_xml(&spare)?,
+            save_xml(spare)?,
             candidate_metrics,
-            current_final_nodes(&spare),
+            current_final_nodes(spare),
             freed as u64,
             swap_freed,
         )
@@ -402,15 +448,19 @@ fn evolve_round_1_branch(
         (
             seed_xml.to_string(),
             base_metrics.clone(),
-            current_final_nodes(&spare),
+            current_final_nodes(spare),
             0,
             0,
         )
     };
 
     let delta = calc_delta(base_metrics, &metrics);
-    let warnings = collect_warnings(&spare, base_metrics, &metrics);
-    let score = score_branch(base_metrics, &metrics, &warnings);
+    let warnings = collect_warnings(spare, base_metrics, &metrics, min_elem, min_chaos);
+    let score = score_branch(base_metrics, &metrics, &warnings, min_elem, min_chaos);
+    log::info!(
+        "architect r1 [{id}] prune={tp:.0}ms plan={tplan:.0}ms total={:.0}ms freed={freed} swap={effective_swap}",
+        tb.elapsed().as_secs_f64() * 1000.0
+    );
     let summary = if refund_count == 0 && effective_swap == 0 {
         "Current tree is already optimal for this window".into()
     } else {
@@ -443,12 +493,14 @@ fn evolve_round_1_branch(
 
 /// Round 1: evolve 3 direction branches (`CombinedDPS`, `Identity`, `TotalEHP`)
 /// directly from the open PoE2 build's connected tree (pruning weakest leaves
-/// instead of wiping all points), without mutating the open build.
+/// instead of wiping all points), reusing a single spare engine across all branches.
 pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoundOptions) -> Result<ArchitectRound> {
     let t0 = Instant::now();
     ensure_poe2(engine)?;
     let seed_xml = save_xml(engine)?;
     let baseline = read_metrics(engine)?;
+    // Boot ONE reusable spare engine for all 3 branches (avoids 3x LuaJIT startup overhead).
+    let spare = pool.spare();
 
     let specs = [
         ("dps", "Max Damage", "CombinedDPS", true),
@@ -460,6 +512,7 @@ pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoun
     let mut seen: HashSet<Vec<i64>> = HashSet::new();
     for (id, label, stat, with_swap) in specs {
         let mut branch = evolve_round_1_branch(
+            &spare,
             &seed_xml,
             pool,
             &baseline,
@@ -474,6 +527,7 @@ pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoun
         if seen.contains(&sig) {
             let alt_prune = DEFAULT_PRUNE_POINTS + 6;
             if let Ok(alt) = evolve_round_1_branch(
+                &spare,
                 &seed_xml,
                 pool,
                 &baseline,
@@ -501,10 +555,22 @@ pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoun
 }
 
 /// Round 2: refine a chosen Round 1 branch XML into 3 distinct mechanic variants
-/// on a disposable spare engine, never mutating the open build.
+/// on a single reusable spare engine, never mutating the open build.
 pub fn run_round_2(engine: &EngineHandle, pool: &EnginePool, seed_xml: &str) -> Result<ArchitectRound> {
+    run_round_2_with(engine, pool, seed_xml, 75.0, 0.0)
+}
+
+pub fn run_round_2_with(
+    engine: &EngineHandle,
+    pool: &EnginePool,
+    seed_xml: &str,
+    min_elem: f64,
+    min_chaos: f64,
+) -> Result<ArchitectRound> {
     let t0 = Instant::now();
     ensure_poe2(engine)?;
+    let min_elem = ArchitectRoundOptions::clamp_target(Some(min_elem), 75.0);
+    let min_chaos = ArchitectRoundOptions::clamp_target(Some(min_chaos), 0.0);
     let spare = pool.spare();
     spare.call("load_build_xml", json!({ "xml": seed_xml, "name": "architect-r2-base" }))?;
     let baseline = read_metrics(&spare)?;
@@ -516,7 +582,7 @@ pub fn run_round_2(engine: &EngineHandle, pool: &EnginePool, seed_xml: &str) -> 
     let xml_a = save_xml(&spare)?;
     let m_a = read_metrics(&spare)?;
     let d_a = calc_delta(&baseline, &m_a);
-    let w_a = collect_warnings(&spare, &baseline, &m_a);
+    let w_a = collect_warnings(&spare, &baseline, &m_a, min_elem, min_chaos);
     let nodes_a = current_final_nodes(&spare);
     branches.push(ArchitectBranch {
         id: "swap_aggressive".into(),
@@ -538,7 +604,7 @@ pub fn run_round_2(engine: &EngineHandle, pool: &EnginePool, seed_xml: &str) -> 
         flask_changes: Vec::new(),
         support_changes: Vec::new(),
         warnings: w_a.clone(),
-        score: score_branch(&baseline, &m_a, &w_a),
+        score: score_branch(&baseline, &m_a, &w_a, min_elem, min_chaos),
     });
 
     // B: Safe weapon swap + top amulet anoint recommendation.
@@ -560,7 +626,7 @@ pub fn run_round_2(engine: &EngineHandle, pool: &EnginePool, seed_xml: &str) -> 
     let xml_b = save_xml(&spare)?;
     let m_b = read_metrics(&spare)?;
     let d_b = calc_delta(&baseline, &m_b);
-    let w_b = collect_warnings(&spare, &baseline, &m_b);
+    let w_b = collect_warnings(&spare, &baseline, &m_b, min_elem, min_chaos);
     let nodes_b = current_final_nodes(&spare);
     branches.push(ArchitectBranch {
         id: "swap_safe_anoint".into(),
@@ -581,7 +647,7 @@ pub fn run_round_2(engine: &EngineHandle, pool: &EnginePool, seed_xml: &str) -> 
         flask_changes: Vec::new(),
         support_changes: Vec::new(),
         warnings: w_b.clone(),
-        score: score_branch(&baseline, &m_b, &w_b),
+        score: score_branch(&baseline, &m_b, &w_b, min_elem, min_chaos),
     });
 
     // C: Support gem scan + flask/charm optimisation.
@@ -628,7 +694,7 @@ pub fn run_round_2(engine: &EngineHandle, pool: &EnginePool, seed_xml: &str) -> 
     let xml_c = save_xml(&spare)?;
     let m_c = read_metrics(&spare)?;
     let d_c = calc_delta(&baseline, &m_c);
-    let w_c = collect_warnings(&spare, &baseline, &m_c);
+    let w_c = collect_warnings(&spare, &baseline, &m_c, min_elem, min_chaos);
     let nodes_c = current_final_nodes(&spare);
     branches.push(ArchitectBranch {
         id: "skills_flasks".into(),
@@ -651,7 +717,7 @@ pub fn run_round_2(engine: &EngineHandle, pool: &EnginePool, seed_xml: &str) -> 
         flask_changes,
         support_changes,
         warnings: w_c.clone(),
-        score: score_branch(&baseline, &m_c, &w_c),
+        score: score_branch(&baseline, &m_c, &w_c, min_elem, min_chaos),
     });
 
     Ok(ArchitectRound {

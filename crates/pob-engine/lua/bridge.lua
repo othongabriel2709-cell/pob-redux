@@ -21733,9 +21733,19 @@ M.architect_prune_weakest = function(p)
 		return false
 	end
 
+	local minElem = tonumber(p.minElemResist)
+	if minElem == nil then minElem = 75 end
+	local minChaos = tonumber(p.minChaosResist)
+	if minChaos == nil then minChaos = 0 end
+
 	local function breaksResCap(o, baseOut)
-		for _, k in ipairs({ "FireResist", "ColdResist", "LightningResist" }) do
-			if (tonumber(baseOut[k]) or 0) >= 75 and (tonumber(o[k]) or 0) < 75 then return true end
+		if minElem > -60 then
+			for _, k in ipairs({ "FireResist", "ColdResist", "LightningResist" }) do
+				if (tonumber(baseOut[k]) or 0) >= minElem and (tonumber(o[k]) or 0) < minElem then return true end
+			end
+		end
+		if minChaos > -60 and (tonumber(baseOut.ChaosResist) or 0) >= minChaos and (tonumber(o.ChaosResist) or 0) < minChaos then
+			return true
 		end
 		return false
 	end

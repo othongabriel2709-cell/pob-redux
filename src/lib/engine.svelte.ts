@@ -325,6 +325,8 @@ export function architectRound(params: {
   keepKeystones?: boolean;
   keepJewels?: boolean;
   budget?: number;
+  minElemResist?: number;
+  minChaosResist?: number;
 }): Promise<{ result: ArchitectRound; elapsed_ms: number }> {
   return invoke<{ result: ArchitectRound; elapsed_ms: number }>("architect_round", params);
 }

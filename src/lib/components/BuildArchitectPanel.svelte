@@ -1,6 +1,6 @@
 <script lang="ts">
   import { architectApply, architectRound, type ArchitectBranch, type ArchitectRound } from "$lib/engine.svelte";
-  import { buildArchitectAiPayload, deltaTone, formatArchitectDelta } from "$lib/architect";
+  import { buildArchitectAiPayload, clampResistTarget, deltaTone, formatArchitectDelta } from "$lib/architect";
   import { build } from "$lib/state/build.svelte";
   import { chat } from "$lib/state/chat.svelte";
   import { ui } from "$lib/state/ui.svelte";
@@ -10,6 +10,8 @@
 
   let keepKeystones = $state(true);
   let keepJewels = $state(true);
+  let minElemResist = $state(75);
+  let minChaosResist = $state(0);
   let running = $state(false);
   let applying = $state(false);
   let error = $state<string | null>(null);
@@ -43,7 +45,13 @@
     round2 = null;
     chosenR1 = null;
     try {
-      const r = await architectRound({ round: 1, keepKeystones, keepJewels });
+      const r = await architectRound({
+        round: 1,
+        keepKeystones,
+        keepJewels,
+        minElemResist: clampResistTarget(minElemResist, 75),
+        minChaosResist: clampResistTarget(minChaosResist, 0),
+      });
       round1 = r.result;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -58,7 +66,12 @@
     error = null;
     chosenR1 = branch;
     try {
-      const r = await architectRound({ round: 2, seedXml: branch.xml });
+      const r = await architectRound({
+        round: 2,
+        seedXml: branch.xml,
+        minElemResist: clampResistTarget(minElemResist, 75),
+        minChaosResist: clampResistTarget(minChaosResist, 0),
+      });
       round2 = r.result;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -117,6 +130,30 @@
       <label class="toggle">
         <input type="checkbox" bind:checked={keepJewels} disabled={running || applying} />
         <span>{m.architect_keep_jewels()}</span>
+      </label>
+      <label class="num-field">
+        <span>{m.architect_min_elem()}</span>
+        <input
+          type="number"
+          min="-60"
+          max="90"
+          step="5"
+          aria-label={m.architect_min_elem()}
+          bind:value={minElemResist}
+          disabled={running || applying}
+        />
+      </label>
+      <label class="num-field">
+        <span>{m.architect_min_chaos()}</span>
+        <input
+          type="number"
+          min="-60"
+          max="90"
+          step="5"
+          aria-label={m.architect_min_chaos()}
+          bind:value={minChaosResist}
+          disabled={running || applying}
+        />
       </label>
       {#if round2}
         <button class="btn sm ghost" disabled={running || applying} onclick={backToRound1}>{m.architect_back()}</button>
@@ -198,6 +235,9 @@
   .sep { color: var(--fg-3); }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .toggle { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--fg-2); cursor: pointer; }
+  .num-field { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--fg-2); }
+  .num-field input { width: 52px; padding: 2px 5px; border: 1px solid var(--line-1); border-radius: var(--r-2); background: var(--bg-0); color: var(--fg-0); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+  .num-field input:disabled { opacity: 0.55; }
   .intro { margin: 0; max-width: 68ch; line-height: 1.5; }
   .loading { display: inline-flex; align-items: center; gap: 8px; padding: 16px; border: 1px solid var(--line-0); border-radius: var(--r-2); background: var(--bg-1); color: var(--fg-1); font-size: var(--fs-sm); }
   .arch-err { padding: 8px 10px; border: 1px solid color-mix(in oklab, var(--bad) 55%, var(--line-1)); border-radius: var(--r-2); color: var(--bad); font-size: var(--fs-xs); }

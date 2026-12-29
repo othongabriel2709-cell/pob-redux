@@ -18,6 +18,11 @@ export function formatArchitectDelta(base: number, delta: number, fmt: (n: numbe
   return `${sign}${fmt(delta)}`;
 }
 
+export function clampResistTarget(value: number | null | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(-60, Math.min(90, Math.round(value)));
+}
+
 /** Compact JSON payload sent to the Chat assistant when clicking "Explain with AI". */
 export function buildArchitectAiPayload(round: ArchitectRound) {
   return {

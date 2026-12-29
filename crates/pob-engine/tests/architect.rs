@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use pob_engine::architect::{apply_branch, run_round_1, run_round_2, ArchitectRoundOptions};
+use pob_engine::architect::{apply_branch, run_round_1, run_round_2, run_round_2_with, ArchitectRoundOptions};
 use pob_engine::{EngineConfig, EngineHandle, EnginePool};
 use serde_json::{json, Value};
 
@@ -39,7 +39,13 @@ fn architect_rounds_run_purely_and_apply_safely_in_poe2() {
     let r1 = run_round_1(
         &engine,
         &pool,
-        ArchitectRoundOptions { keep_keystones: Some(true), keep_jewels: Some(true), budget: Some(25) },
+        ArchitectRoundOptions {
+            keep_keystones: Some(true),
+            keep_jewels: Some(true),
+            budget: Some(25),
+            min_elem_resist: None,
+            min_chaos_resist: None,
+        },
     )
     .expect("round 1");
     assert_eq!(r1.round, 1);
@@ -76,6 +82,22 @@ fn architect_rounds_run_purely_and_apply_safely_in_poe2() {
         assert!(b.score.is_finite(), "round 2 score must be finite for {}", b.id);
     }
 
+    // Custom chaos resistance target: requiring 75% chaos on a low-chaos build emits a warning and lowers score.
+    let r2_low_chaos = run_round_2_with(&engine, &pool, &r1.branches[1].xml, 75.0, -60.0).expect("round 2 low chaos");
+    let r2_high_chaos = run_round_2_with(&engine, &pool, &r1.branches[1].xml, 75.0, 75.0).expect("round 2 high chaos");
+    if r2_high_chaos.branches[0].metrics.chaos_resist < 75.0 {
+        assert!(
+            r2_high_chaos.branches[0].warnings.iter().any(|w| w.contains("Chaos resistance below 75%")),
+            "expected chaos warning when target is 75%, got {:?}",
+            r2_high_chaos.branches[0].warnings
+        );
+        assert!(
+            !r2_low_chaos.branches[0].warnings.iter().any(|w| w.contains("Chaos resistance below")),
+            "did not expect chaos warning when target is -60%"
+        );
+        assert!(r2_high_chaos.branches[0].score < r2_low_chaos.branches[0].score);
+    }
+
     // Config must remain untouched (no PoB-warrior mutations).
     let cfg_after = engine.call("get_config", Value::Null).unwrap().result;
     assert_eq!(cfg_after, cfg_before, "architect must not alter build config");
@@ -104,7 +126,13 @@ fn architect_rejects_poe1() {
     let res = run_round_1(
         &engine,
         &pool,
-        ArchitectRoundOptions { keep_keystones: None, keep_jewels: None, budget: Some(15) },
+        ArchitectRoundOptions {
+            keep_keystones: None,
+            keep_jewels: None,
+            budget: Some(15),
+            min_elem_resist: None,
+            min_chaos_resist: None,
+        },
     );
     assert!(res.is_err(), "architect must reject PoE1 builds");
     let _ = std::fs::remove_dir_all(user_dir);

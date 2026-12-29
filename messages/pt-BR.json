@@ -3008,6 +3008,8 @@
   "architect_step_2": "2. Mecânica",
   "architect_keep_keystones": "Manter keystones",
   "architect_keep_jewels": "Manter joias",
+  "architect_min_elem": "Res. elem %",
+  "architect_min_chaos": "Res. caos %",
   "architect_start": "Gerar 3 ramos",
   "architect_restart": "Recomeçar",
   "architect_back": "Voltar",
