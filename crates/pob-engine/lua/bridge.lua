@@ -21575,7 +21575,7 @@ function rebuildUtil.collectKept(spec, keepKeystones, keepJewels)
 	local asc, keystones, jewels = {}, {}, {}
 	local socketMap = spec.jewels or {}
 	for id, n in pairs(spec.allocNodes) do
-		if n.ascendancyName and n.type ~= "AscendClassStart" then
+		if (n.ascendancyName and n.type ~= "AscendClassStart") or n.isCampaignReward then
 			asc[#asc + 1] = id
 		elseif keepKeystones and n.type == "Keystone" then
 			keystones[#keystones + 1] = id
@@ -21729,6 +21729,14 @@ M.architect_prune_weakest = function(p)
 		for _, k in ipairs({ "Str", "Dex", "Int" }) do
 			if (tonumber(o[k]) or 0) < (tonumber(o["Req" .. k]) or 0) then return true end
 		end
+		if IS_POE2 and (tonumber(o.SpiritUnreserved) or 0) < 0 then return true end
+		return false
+	end
+
+	local function breaksResCap(o, baseOut)
+		for _, k in ipairs({ "FireResist", "ColdResist", "LightningResist" }) do
+			if (tonumber(baseOut[k]) or 0) >= 75 and (tonumber(o[k]) or 0) < 75 then return true end
+		end
 		return false
 	end
 
@@ -21745,14 +21753,14 @@ M.architect_prune_weakest = function(p)
 					if d ~= n then isLeaf = false break end
 				end
 			end
-			local blocked = isStart or n.ascendancyName
+			local blocked = isStart or n.ascendancyName or n.isCampaignReward
 				or (keepKeystones and n.type == "Keystone")
 				or (keepJewels and (n.type == "Socket" or n.containJewelSocket) and socketMap[id] and socketMap[id] ~= 0)
 				or (IS_POE2 and n.allocMode and n.allocMode > 0)
 			if n.alloc and isLeaf and not blocked then
 				local ok, out = pcall(withoutFullDPS, calcFunc, { removeNodes = { [n] = true } }, false)
 				if ok and out then
-					local shortPenalty = (not hadShort and hasShortfall(out)) and -10 or 0
+					local shortPenalty = ((not hadShort and hasShortfall(out)) or breaksResCap(out, baseOut)) and -10 or 0
 					local sc = metric(out, baseOut) + shortPenalty
 					if sc > bestScore then
 						bestNode, bestScore = n, sc

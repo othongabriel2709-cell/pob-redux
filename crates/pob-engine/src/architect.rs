@@ -624,6 +624,7 @@ pub fn run_round_2(engine: &EngineHandle, pool: &EnginePool, seed_xml: &str) -> 
             }
         }
     }
+    let _ = spare.call("refresh", Value::Null);
     let xml_c = save_xml(&spare)?;
     let m_c = read_metrics(&spare)?;
     let d_c = calc_delta(&baseline, &m_c);
