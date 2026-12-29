@@ -3575,7 +3575,7 @@
   "architect_restart": "Restart",
   "architect_back": "Back",
   "architect_running": "Calculating…",
-  "architect_running_r1": "Testing 3 tree directions in parallel (DPS, Identity, Survivability)…",
+  "architect_running_r1": "Evolving 3 directions from your connected tree (DPS, Identity, Survivability)…",
   "architect_running_r2": "Refining chosen branch (aggressive swap, safe swap + anoint, supports & flasks)…",
   "architect_intro": "Explores 3 real PoB2 branches per round from your open build without changing boss/buff configs or touching the active build until you apply.",
   "architect_pick_branch": "Refine this branch →",

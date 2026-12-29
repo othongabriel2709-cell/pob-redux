@@ -14,7 +14,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::pool::{rebuild_tree_spare, EnginePool, RebuildOptions};
+use crate::pool::{plan_points, EnginePool};
 use crate::{EngineHandle, Error, Result};
 
 const METRIC_FIELDS: &[&str] = &[
@@ -338,63 +338,101 @@ fn pct_str(base: f64, delta: f64) -> String {
     format!("{:+.1}%", (delta / base) * 100.0)
 }
 
-fn build_round_1_branch(
-    engine: &EngineHandle,
+const DEFAULT_PRUNE_POINTS: u32 = 12;
+
+fn evolve_round_1_branch(
+    seed_xml: &str,
     pool: &EnginePool,
     base_metrics: &ArchitectMetrics,
     id: &str,
     label: &str,
     stat: &str,
+    prune_count: u32,
     with_swap: bool,
     opts: &ArchitectRoundOptions,
 ) -> Result<ArchitectBranch> {
-    let (cmp, spare) = rebuild_tree_spare(
-        engine,
-        pool,
-        RebuildOptions {
-            stat: stat.to_string(),
-            budget: opts.budget,
-            keep_keystones: opts.keep_keystones.unwrap_or(true),
-            keep_jewels: opts.keep_jewels.unwrap_or(true),
-            with_weapon_swap: with_swap,
-        },
-    )?;
+    let spare = pool.spare();
+    spare.call("load_build_xml", json!({ "xml": seed_xml, "name": format!("architect-{id}") }))?;
+    let prune = spare
+        .call(
+            "architect_prune_weakest",
+            json!({
+                "stat": stat,
+                "maxRefunds": prune_count,
+                "keepKeystones": opts.keep_keystones.unwrap_or(true),
+                "keepJewels": opts.keep_jewels.unwrap_or(true),
+            }),
+        )?
+        .result;
+    let freed = prune.get("freed").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let budget = opts.budget.map(|b| b.min(40)).unwrap_or(freed);
 
-    let final_nodes = cmp
-        .get("finalNodes")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    if budget > 0 {
+        let plan = plan_points(&spare, pool, stat, budget)?;
+        if let Some(picks) = plan.get("picks").and_then(Value::as_array) {
+            for pick in picks {
+                if let Some(pid) = pick.get("id").and_then(Value::as_f64).map(|f| f as i64) {
+                    let _ = spare.call("plan_alloc", json!({ "id": pid }));
+                }
+            }
+        }
+        let _ = spare.call("refresh", Value::Null);
+        let _ = spare.call("fix_rebuild_attributes", Value::Null);
+    }
 
-    // Read directly from the exact spare engine rebuilt above (zero lost attributes, zero extra boot).
-    let branch_xml = save_xml(&spare)?;
-    let metrics = read_metrics(&spare)?;
+    let swap_freed = if with_swap { apply_swap_steps(&spare, true, false) } else { 0 };
+    let candidate_metrics = read_metrics(&spare)?;
+    let improved = match id {
+        "dps" => candidate_metrics.combined_dps + 1.0 >= base_metrics.combined_dps,
+        "ehp" => candidate_metrics.total_ehp + 1.0 >= base_metrics.total_ehp,
+        _ => score_branch(base_metrics, &candidate_metrics, &[]) >= -0.5,
+    };
+
+    let (branch_xml, metrics, final_nodes, refund_count, effective_swap) = if improved {
+        (
+            save_xml(&spare)?,
+            candidate_metrics,
+            current_final_nodes(&spare),
+            freed as u64,
+            swap_freed,
+        )
+    } else {
+        // Never return a mutation worse than the user's real connected tree.
+        spare.call("load_build_xml", json!({ "xml": seed_xml, "name": format!("architect-{id}-keep") }))?;
+        (
+            seed_xml.to_string(),
+            base_metrics.clone(),
+            current_final_nodes(&spare),
+            0,
+            0,
+        )
+    };
+
     let delta = calc_delta(base_metrics, &metrics);
     let warnings = collect_warnings(&spare, base_metrics, &metrics);
     let score = score_branch(base_metrics, &metrics, &warnings);
-    let swap_freed = cmp
-        .get("weaponSwap")
-        .and_then(|w| w.get("pointsFreed"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let summary = format!(
-        "DPS {} | EHP {} | MaxHit {}",
-        pct_str(base_metrics.combined_dps, delta.combined_dps),
-        pct_str(base_metrics.total_ehp, delta.total_ehp),
-        pct_str(base_metrics.max_hit_phys, delta.max_hit_phys),
-    );
+    let summary = if refund_count == 0 && effective_swap == 0 {
+        "Current tree is already optimal for this window".into()
+    } else {
+        format!(
+            "DPS {} | EHP {} | MaxHit {}",
+            pct_str(base_metrics.combined_dps, delta.combined_dps),
+            pct_str(base_metrics.total_ehp, delta.total_ehp),
+            pct_str(base_metrics.max_hit_phys, delta.max_hit_phys),
+        )
+    };
     Ok(ArchitectBranch {
         id: id.into(),
         label: label.into(),
         summary,
         stat: stat.into(),
         xml: branch_xml,
+        points_used: final_nodes.len() as u64,
         final_nodes,
         metrics,
         delta,
-        refund_count: cmp.get("refundCount").and_then(Value::as_u64).unwrap_or(0),
-        points_used: cmp.get("pointsAfter").and_then(Value::as_u64).unwrap_or(0),
-        swap_points_freed: swap_freed,
+        refund_count,
+        swap_points_freed: effective_swap,
         anoint_recommendation: None,
         flask_changes: Vec::new(),
         support_changes: Vec::new(),
@@ -403,11 +441,13 @@ fn build_round_1_branch(
     })
 }
 
-/// Round 1: explore 3 direction branches (`CombinedDPS`, `Identity`, `TotalEHP`)
-/// from the currently open PoE2 build without mutating it.
+/// Round 1: evolve 3 direction branches (`CombinedDPS`, `Identity`, `TotalEHP`)
+/// directly from the open PoE2 build's connected tree (pruning weakest leaves
+/// instead of wiping all points), without mutating the open build.
 pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoundOptions) -> Result<ArchitectRound> {
     let t0 = Instant::now();
     ensure_poe2(engine)?;
+    let seed_xml = save_xml(engine)?;
     let baseline = read_metrics(engine)?;
 
     let specs = [
@@ -419,12 +459,31 @@ pub fn run_round_1(engine: &EngineHandle, pool: &EnginePool, opts: ArchitectRoun
     let mut branches = Vec::with_capacity(3);
     let mut seen: HashSet<Vec<i64>> = HashSet::new();
     for (id, label, stat, with_swap) in specs {
-        let mut branch = build_round_1_branch(engine, pool, &baseline, id, label, stat, with_swap, &opts)?;
+        let mut branch = evolve_round_1_branch(
+            &seed_xml,
+            pool,
+            &baseline,
+            id,
+            label,
+            stat,
+            DEFAULT_PRUNE_POINTS,
+            with_swap,
+            &opts,
+        )?;
         let mut sig = node_signature(&branch.final_nodes);
         if seen.contains(&sig) {
-            let alt_stat = if id == "ehp" { "PhysicalMaximumHitTaken" } else { stat };
-            let alt_swap = id != "ehp" && !with_swap;
-            if let Ok(alt) = build_round_1_branch(engine, pool, &baseline, id, label, alt_stat, alt_swap, &opts) {
+            let alt_prune = DEFAULT_PRUNE_POINTS + 6;
+            if let Ok(alt) = evolve_round_1_branch(
+                &seed_xml,
+                pool,
+                &baseline,
+                id,
+                label,
+                stat,
+                alt_prune,
+                with_swap,
+                &opts,
+            ) {
                 sig = node_signature(&alt.final_nodes);
                 branch = alt;
             }

@@ -3012,7 +3012,7 @@
   "architect_restart": "Recomeçar",
   "architect_back": "Voltar",
   "architect_running": "Calculando…",
-  "architect_running_r1": "Testando 3 direções em paralelo (DPS, Identidade, Sobrevivência)…",
+  "architect_running_r1": "Evoluindo 3 direções a partir da sua árvore atual (DPS, Identidade, Sobrevivência)…",
   "architect_running_r2": "Refinando o ramo escolhido (swap agressivo, swap seguro + anoint, suportes e flasks)…",
   "architect_intro": "Explora 3 ramos reais no PoB 2 por rodada a partir da sua build aberta, sem alterar configs de boss/buffs e sem mexer na build ativa até você aplicar.",
   "architect_pick_branch": "Refinar este ramo →",

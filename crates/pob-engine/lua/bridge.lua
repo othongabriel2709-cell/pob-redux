@@ -21698,6 +21698,79 @@ M.prepare_rebuild = function(p)
 	}
 end
 
+-- Peel up to `maxRefunds` lowest-impact removable leaf nodes from the current tree
+-- without dropping ascendancy, keystones (if kept), or socketed jewels (if kept).
+M.architect_prune_weakest = function(p)
+	ensureBuild()
+	p = p or {}
+	local spec = build.spec
+	local stat = type(p.stat) == "string" and p.stat ~= "" and p.stat or "Identity"
+	local maxRefunds = math.max(1, math.min(math.floor(tonumber(p.maxRefunds) or 12), 40))
+	local keepKeystones = p.keepKeystones ~= false
+	local keepJewels = p.keepJewels ~= false
+	local socketMap = spec.jewels or {}
+	local removed = array({})
+
+	local function metric(o, baseOut)
+		local dps = math.max(1, tonumber(o.CombinedDPS) or tonumber(o.TotalDPS) or 1)
+		local ehp = math.max(1, tonumber(o.TotalEHP) or 1)
+		local bDps = math.max(1, tonumber(baseOut.CombinedDPS) or tonumber(baseOut.TotalDPS) or 1)
+		local bEhp = math.max(1, tonumber(baseOut.TotalEHP) or 1)
+		if stat == "CombinedDPS" then
+			return math.log(dps / bDps)
+		elseif stat == "TotalEHP" then
+			return math.log(ehp / bEhp) + 0.15 * math.log(dps / bDps)
+		else
+			return 0.55 * math.log(dps / bDps) + 0.45 * math.log(ehp / bEhp)
+		end
+	end
+
+	local function hasShortfall(o)
+		for _, k in ipairs({ "Str", "Dex", "Int" }) do
+			if (tonumber(o[k]) or 0) < (tonumber(o["Req" .. k]) or 0) then return true end
+		end
+		return false
+	end
+
+	for _ = 1, maxRefunds do
+		local calcFunc = build.calcsTab:GetMiscCalculator()
+		local baseOut = build.calcsTab.mainOutput or {}
+		local hadShort = hasShortfall(baseOut)
+		local bestNode, bestScore = nil, -math.huge
+		for id, n in pairs(spec.allocNodes) do
+			local isStart = n.type == "ClassStart" or n.type == "AscendClassStart"
+			local isLeaf = true
+			if n.depends then
+				for _, d in ipairs(n.depends) do
+					if d ~= n then isLeaf = false break end
+				end
+			end
+			local blocked = isStart or n.ascendancyName
+				or (keepKeystones and n.type == "Keystone")
+				or (keepJewels and (n.type == "Socket" or n.containJewelSocket) and socketMap[id] and socketMap[id] ~= 0)
+				or (IS_POE2 and n.allocMode and n.allocMode > 0)
+			if n.alloc and isLeaf and not blocked then
+				local ok, out = pcall(withoutFullDPS, calcFunc, { removeNodes = { [n] = true } }, false)
+				if ok and out then
+					local shortPenalty = (not hadShort and hasShortfall(out)) and -10 or 0
+					local sc = metric(out, baseOut) + shortPenalty
+					if sc > bestScore then
+						bestNode, bestScore = n, sc
+					end
+				end
+			end
+		end
+		if not bestNode or bestScore < -5 then break end
+		spec:DeallocNode(bestNode)
+		spec:BuildAllDependsAndPaths()
+		refresh()
+		removed[#removed + 1] = bestNode.id
+	end
+	spec:AddUndoState()
+	refresh()
+	return { removed = removed, freed = #removed }
+end
+
 -- Switch PoE2 travel attribute nodes from surplus stats to satisfy item/gem requirements.
 M.fix_rebuild_attributes = function()
 	ensureBuild()
